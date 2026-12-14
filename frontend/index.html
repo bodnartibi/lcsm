@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LCSM - Low Cost Streaming Multiplexer</title>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js" integrity="sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2" crossorigin="anonymous"></script>
     <style>
         * {
             margin: 0;
@@ -288,7 +288,7 @@
                     <p style="color: #666; text-align: center;">Loading streams...</p>
                 </div>
                 <div class="actions">
-                    <button id="refresh-btn" onclick="refreshStreams()">Refresh Status</button>
+                    <button id="refresh-btn">Refresh Status</button>
                 </div>
                 <div class="last-updated" id="last-updated"></div>
             </div>
@@ -296,9 +296,8 @@
     </div>
 
     <script>
-        const API_URL = window.location.hostname === 'localhost'
-            ? 'http://localhost:8090/api'
-            : '/api';
+        // Always go through the nginx proxy of this page.
+        const API_URL = '/api';
 
         let hls = null;
         let currentStream = null;
@@ -320,6 +319,7 @@
                 connectionText.textContent = 'Checking...';
 
                 const response = await fetch(`${API_URL}/status`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const data = await response.json();
 
                 streams = data.streams || [];
@@ -348,7 +348,7 @@
 
             streamsContainer.innerHTML = streams.map((stream, index) => `
                 <div class="stream-item ${stream.available ? '' : 'unavailable'} ${currentStream === index ? 'active' : ''}"
-                     onclick="${stream.available ? `playStream(${index})` : ''}">
+                     data-index="${index}" title="${escapeHtml(stream.reason || '')}">
                     <div class="stream-item-header">
                         <span class="stream-name">${escapeHtml(stream.name)}</span>
                         <span class="stream-status ${stream.available ? 'available' : 'unavailable'}">
@@ -361,9 +361,21 @@
         }
 
         function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+            return String(text ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[c]);
+        }
+
+        // One delegated listener instead of inline onclick handlers.
+        streamsContainer.addEventListener('click', (event) => {
+            const item = event.target.closest('.stream-item');
+            if (item) playStream(Number(item.dataset.index));
+        });
+
+        function showError(message) {
+            loading.style.display = 'none';
+            errorMessage.textContent = message;
+            errorMessage.style.display = 'block';
         }
 
         function playStream(index) {
@@ -388,10 +400,10 @@
             if (Hls.isSupported()) {
                 hls = new Hls({
                     enableWorker: true,
-                    lowLatencyMode: true,
                     backBufferLength: 90
                 });
 
+                let mediaRecoveries = 0;
                 hls.loadSource(stream.url);
                 hls.attachMedia(video);
 
@@ -401,27 +413,32 @@
                 });
 
                 hls.on(Hls.Events.ERROR, (event, data) => {
-                    if (data.fatal) {
-                        loading.style.display = 'none';
-                        errorMessage.style.display = 'block';
-                        console.error('HLS fatal error:', data);
+                    if (!data.fatal) return;
+                    console.error('HLS fatal error:', data);
+                    if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                        // Transient network/CDN problem: keep trying.
+                        hls.startLoad();
+                    } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 3) {
+                        hls.recoverMediaError();
+                    } else {
+                        showError('Playback failed. The stream may be offline.');
+                        hls.destroy();
+                        hls = null;
                     }
                 });
             } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-                // Native HLS support (Safari)
+                // Native HLS support (Safari). Listeners are one-shot so they
+                // do not pile up when switching streams.
                 video.src = stream.url;
                 video.addEventListener('loadedmetadata', () => {
                     loading.style.display = 'none';
                     video.play().catch(e => console.log('Autoplay prevented:', e));
-                });
+                }, { once: true });
                 video.addEventListener('error', () => {
-                    loading.style.display = 'none';
-                    errorMessage.style.display = 'block';
-                });
+                    showError('Playback failed. The stream may be offline.');
+                }, { once: true });
             } else {
-                loading.style.display = 'none';
-                errorMessage.style.display = 'block';
-                errorMessage.innerHTML = '<p>HLS not supported in this browser</p>';
+                showError('HLS is not supported in this browser.');
             }
         }
 
@@ -431,6 +448,7 @@
             btn.textContent = 'Refreshing...';
 
             try {
+                // 429 means a refresh is already running or just ran: fine.
                 await fetch(`${API_URL}/refresh`, { method: 'POST' });
                 // Wait a moment for the backend to update
                 await new Promise(resolve => setTimeout(resolve, 1000));
@@ -442,6 +460,8 @@
             btn.disabled = false;
             btn.textContent = 'Refresh Status';
         }
+
+        document.getElementById('refresh-btn').addEventListener('click', refreshStreams);
 
         // Initial load
         fetchStreams();
