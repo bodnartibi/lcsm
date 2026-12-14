@@ -1,0 +1,262 @@
+# Low-Cost Streaming Multiplexer (LCSM)
+
+A lightweight web-based HLS stream multiplexer that allows users to switch between multiple streaming sources in real-time.
+
+## Features
+
+- **Stream Configuration**: Define multiple HLS streams in a JSON config file
+- **Availability Monitoring**: Automatic periodic checking of stream availability
+- **Web UI**: Modern, responsive interface for stream selection and playback
+- **Instant Switching**: Quick stream switching without page reload
+- **Docker Deployment**: Complete containerized deployment with docker-compose
+- **REST API**: Backend API for stream status and manual refresh
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                     LCSM System                         │
+├─────────────────────────────────────────────────────────┤
+│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐ │
+│  │   Frontend  │◄──►│   Backend   │◄──►│   Config    │ │
+│  │   (nginx)   │    │    (Go)     │    │   (JSON)    │ │
+│  │   :8091     │    │   :8090     │    │             │ │
+│  └──────┬──────┘    └──────┬──────┘    └─────────────┘ │
+│         │                  │                            │
+│         │                  ▼                            │
+│         │           ┌─────────────┐                     │
+│         │           │   Stream    │                     │
+│         │           │   Sources   │                     │
+│         │           │ (HLS URLs)  │                     │
+│         │           └─────────────┘                     │
+│         │                                               │
+│         ▼                                               │
+│  ┌─────────────┐                                        │
+│  │   Browser   │                                        │
+│  │  (hls.js)   │                                        │
+│  └─────────────┘                                        │
+└─────────────────────────────────────────────────────────┘
+```
+
+## Requirements
+
+- Docker & Docker Compose
+- (Optional) Go 1.21+ for native development
+
+## Quick Start
+
+1. **Clone and configure:**
+   ```bash
+   cd lcsm
+   # Edit config/streams.json with your streams
+   ```
+
+2. **Start the services:**
+   ```bash
+   make start
+   ```
+
+3. **Access the UI:**
+   - Web UI: http://localhost:8091
+   - API Status: http://localhost:8090/api/status
+
+## Configuration
+
+### Stream Configuration (`config/streams.json`)
+
+```json
+{
+  "streams": [
+    {
+      "name": "Stream Name",
+      "url": "http://example.com/stream.m3u8",
+      "description": "Optional description"
+    }
+  ],
+  "check_interval_seconds": 30
+}
+```
+
+### Configuration Options
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `streams` | array | List of stream definitions |
+| `streams[].name` | string | Display name for the stream |
+| `streams[].url` | string | HLS playlist URL (.m3u8) |
+| `streams[].description` | string | Optional description |
+| `check_interval_seconds` | int | How often to check stream availability (default: 30) |
+
+## API Endpoints
+
+### GET /api/status
+Returns current stream status with availability information.
+
+**Response:**
+```json
+{
+  "streams": [
+    {
+      "name": "Stream Name",
+      "url": "http://example.com/stream.m3u8",
+      "description": "Description",
+      "available": true,
+      "last_checked": "2024-01-15T10:30:00Z"
+    }
+  ],
+  "last_updated": "2024-01-15T10:30:00Z"
+}
+```
+
+### POST /api/refresh
+Triggers immediate refresh of stream availability status.
+
+### GET /health
+Health check endpoint.
+
+## Usage
+
+### Available Commands
+
+```bash
+make help           # Show all available commands
+make build          # Build Docker images
+make start          # Start services
+make stop           # Stop services
+make restart        # Restart services
+make logs           # View all logs
+make logs-backend   # View backend logs
+make logs-frontend  # View frontend logs
+make status         # Check service health
+make clean          # Clean up everything
+make dev            # Start in development mode (rebuild)
+make test           # Test stream availability
+```
+
+### Adding Streams
+
+1. Edit `config/streams.json`:
+   ```json
+   {
+     "streams": [
+       {
+         "name": "Local LCSS Stream",
+         "url": "http://192.168.1.100:8080/hls/master.m3u8",
+         "description": "Stream from LCSS core"
+       },
+       {
+         "name": "External Stream",
+         "url": "http://example.com/live/stream.m3u8",
+         "description": "External HLS stream"
+       }
+     ],
+     "check_interval_seconds": 30
+   }
+   ```
+
+2. Restart the services:
+   ```bash
+   make restart
+   ```
+
+## Integration with Other LC Projects
+
+LCSM integrates seamlessly with other Low-Cost Computing streaming projects:
+
+### With LCSS (Low Cost Streaming Stack)
+```json
+{
+  "streams": [
+    {
+      "name": "LCSS Core",
+      "url": "http://lcss-core:8080/hls/master.m3u8",
+      "description": "Main stream from LCSS"
+    },
+    {
+      "name": "LCSS CDN 1",
+      "url": "http://lcss-cdn1:8081/playlist.m3u8",
+      "description": "CDN edge stream"
+    }
+  ]
+}
+```
+
+### With LCTC (SRT-HLS Transcoder)
+```json
+{
+  "streams": [
+    {
+      "name": "Transcoded 1080p",
+      "url": "http://lctc:8080/hls/1080p.m3u8",
+      "description": "1080p transcoded stream"
+    },
+    {
+      "name": "Transcoded 720p",
+      "url": "http://lctc:8080/hls/720p.m3u8",
+      "description": "720p transcoded stream"
+    }
+  ]
+}
+```
+
+## Development
+
+### Project Structure
+
+```
+lcsm/
+├── backend/
+│   ├── main.go           # Go backend application
+│   ├── Dockerfile
+│   └── go.mod
+├── frontend/
+│   ├── index.html        # Web UI with hls.js
+│   ├── nginx.conf        # Nginx configuration
+│   └── Dockerfile
+├── config/
+│   └── streams.json      # Stream configuration
+├── docker-compose.yml
+├── Makefile
+├── .gitignore
+└── README.md
+```
+
+### Native Development
+
+**Backend:**
+```bash
+cd backend
+go mod tidy
+LCSM_CONFIG_PATH=../config/streams.json go run main.go
+```
+
+**Frontend:**
+Simply open `frontend/index.html` in a browser, or serve with any HTTP server.
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LCSM_CONFIG_PATH` | `/etc/lcsm/streams.json` | Path to config file |
+| `LCSM_PORT` | `8090` | Backend HTTP port |
+
+## Troubleshooting
+
+### Stream shows as unavailable
+- Check if the stream URL is accessible from the backend container
+- Verify the URL returns a valid HLS playlist
+- Check backend logs: `make logs-backend`
+
+### Video not playing
+- Ensure the stream URL is CORS-enabled or served through the same origin
+- Check browser console for HLS.js errors
+- Verify the stream is actually an HLS playlist (.m3u8)
+
+### Connection to backend failed
+- Verify backend is running: `make status`
+- Check if port 8090 is available
+- Review backend logs for errors
+
+## License
+
+MIT License

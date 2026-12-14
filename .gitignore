@@ -1,0 +1,65 @@
+# LCSM .gitignore
+
+# Logs
+*.log
+logs/
+
+# Backup files
+*.bak
+*.backup
+backups/
+*.tar.gz
+*.zip
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Go binaries
+*.exe
+*.dll
+*.so
+*.dylib
+backend/lcsm-backend
+
+# Test artifacts
+coverage/
+*.cover
+*.out
+*.test
+
+# Docker volumes and data
+docker-data/
+volumes/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# SSL certificates and keys
+*.pem
+*.key
+*.crt
+
+# Build artifacts
+build/
+dist/
+
+# Node modules (if frontend uses npm)
+node_modules/
+
+# Production config (may contain secrets)
+config/streams.prod.json
+docker-compose.prod.yml

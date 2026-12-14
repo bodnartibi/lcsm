@@ -1,0 +1,15 @@
+{
+  "streams": [
+    {
+      "name": "Test Stream 1",
+      "url": "http://localhost:8080/hls/master.m3u8",
+      "description": "Local test stream from lctc"
+    },
+    {
+      "name": "Test Stream 2",
+      "url": "http://localhost:8081/playlist.m3u8",
+      "description": "CDN stream from lcss"
+    }
+  ],
+  "check_interval_seconds": 30
+}
