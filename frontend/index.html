@@ -267,7 +267,7 @@
         <div class="main-content">
             <div class="player-section">
                 <div class="video-container">
-                    <video id="video-player" controls></video>
+                    <video id="video-player" controls playsinline></video>
                     <div class="loading" id="loading">
                         <div class="spinner"></div>
                         <p style="margin-top: 10px;">Loading stream...</p>
@@ -302,6 +302,11 @@
         let hls = null;
         let currentStream = null;
         let streams = [];
+        // The first stream (Stream 1) is selected by default and plays as soon
+        // as it is online, until the viewer picks a stream themselves.
+        const DEFAULT_STREAM = 0;
+        let userChose = false;
+        let defaultRetry = null;
 
         const video = document.getElementById('video-player');
         const loading = document.getElementById('loading');
@@ -324,6 +329,7 @@
 
                 streams = data.streams || [];
                 renderStreams();
+                selectDefaultStream();
 
                 connectionStatus.className = 'status-dot online';
                 connectionText.textContent = 'Connected';
@@ -379,8 +385,33 @@
         // One delegated listener instead of inline onclick handlers.
         streamsContainer.addEventListener('click', (event) => {
             const item = event.target.closest('.stream-item');
-            if (item) playStream(Number(item.dataset.index));
+            if (!item) return;
+            userChose = true;
+            playStream(Number(item.dataset.index));
         });
+
+        // Selects the default stream until the viewer chooses one. If it is
+        // offline, it is shown as selected and starts on a later status update.
+        function selectDefaultStream() {
+            // hls.js removes the src attribute when it is destroyed, so this
+            // is "nothing is playing" for both hls.js and native HLS.
+            if (userChose || hls || video.getAttribute('src')) return;
+            const stream = streams[DEFAULT_STREAM];
+            if (!stream) return;
+            if (stream.available) {
+                playStream(DEFAULT_STREAM, { muted: true });
+                return;
+            }
+            currentStream = DEFAULT_STREAM;
+            renderStreams();
+            currentStreamName.textContent = stream.name;
+            currentStreamDescription.textContent =
+                'Offline. Playback starts automatically when the stream goes live.';
+            // Check more often than the 30 s refresh while waiting for it.
+            if (!defaultRetry) {
+                defaultRetry = setTimeout(() => { defaultRetry = null; fetchStreams(); }, 5000);
+            }
+        }
 
         function showError(message) {
             loading.style.display = 'none';
@@ -388,9 +419,12 @@
             errorMessage.style.display = 'block';
         }
 
-        function playStream(index) {
+        // muted: browsers only allow playback without a click when muted;
+        // the viewer can unmute with the player controls.
+        function playStream(index, { muted = false } = {}) {
             const stream = streams[index];
             if (!stream || !stream.available) return;
+            video.muted = muted;
 
             currentStream = index;
             renderStreams();
