@@ -355,9 +355,19 @@
                             ${stream.available ? 'Online' : 'Offline'}
                         </span>
                     </div>
-                    <div class="stream-description">${escapeHtml(stream.description || stream.url)}</div>
+                    <div class="stream-description">${escapeHtml(streamDetails(stream))}</div>
                 </div>
             `).join('');
+        }
+
+        // "Live on 2/2 CDNs" (only when the stream has several sources).
+        function streamDetails(stream) {
+            const parts = [];
+            if (stream.description) parts.push(stream.description);
+            if (stream.sources_total > 1) {
+                parts.push(`${stream.available ? 'Live on' : 'Offline on'} ${stream.sources_up}/${stream.sources_total} CDNs`);
+            }
+            return parts.join(' · ');
         }
 
         function escapeHtml(text) {
@@ -386,7 +396,7 @@
             renderStreams();
 
             currentStreamName.textContent = stream.name;
-            currentStreamDescription.textContent = stream.description || stream.url;
+            currentStreamDescription.textContent = streamDetails(stream);
 
             loading.style.display = 'block';
             errorMessage.style.display = 'none';

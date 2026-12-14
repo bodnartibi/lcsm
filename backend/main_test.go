@@ -39,32 +39,33 @@ func TestProbe(t *testing.T) {
 	s := StreamConfig{Name: "s", URL: "http://public.example/playlist.m3u8", CheckURL: srv.URL + "/playlist.m3u8"}
 	ctx := context.Background()
 
-	if ok, reason := c.probe(ctx, 0, s); !ok {
+	target := s.CheckURL
+	if ok, reason := c.probeURL(ctx, target); !ok {
 		t.Fatalf("live stream reported offline: %s", reason)
 	}
 
 	// Same sequence, but not for long: still live.
-	if ok, _ := c.probe(ctx, 0, s); !ok {
+	if ok, _ := c.probeURL(ctx, target); !ok {
 		t.Error("stream should stay live within staleAfter")
 	}
 
 	// Pretend the sequence was last seen changing long ago.
-	c.lastSeq[0] = seqState{seq: "0", changed: time.Now().Add(-2 * staleAfter)}
-	if ok, reason := c.probe(ctx, 0, s); ok || reason == "" {
+	c.lastSeq[target] = seqState{seq: "0", changed: time.Now().Add(-2 * staleAfter)}
+	if ok, reason := c.probeURL(ctx, target); ok || reason == "" {
 		t.Error("stale playlist reported live")
 	}
 
 	seq.Store(5)
-	if ok, _ := c.probe(ctx, 0, s); !ok {
+	if ok, _ := c.probeURL(ctx, target); !ok {
 		t.Error("advancing playlist reported offline")
 	}
 
 	ended.Store(true)
-	if ok, _ := c.probe(ctx, 0, s); ok {
+	if ok, _ := c.probeURL(ctx, target); ok {
 		t.Error("ended playlist reported live")
 	}
 
-	if ok, _ := c.probe(ctx, 1, StreamConfig{URL: srv.URL + "/missing.m3u8"}); ok {
+	if ok, _ := c.probeURL(ctx, srv.URL+"/missing.m3u8"); ok {
 		t.Error("404 reported live")
 	}
 }
@@ -98,5 +99,31 @@ func TestRefreshIsRateLimited(t *testing.T) {
 	}
 	if codes[0] != http.StatusAccepted || codes[1] != http.StatusTooManyRequests || codes[2] != http.StatusTooManyRequests {
 		t.Errorf("refresh codes = %v", codes)
+	}
+}
+
+func TestStreamIsLiveIfAnySourceIsLive(t *testing.T) {
+	var seq atomic.Int64
+	var ended atomic.Bool
+	srv := hlsServer(&seq, &ended)
+	defer srv.Close()
+
+	c := NewChecker(Config{})
+	s := StreamConfig{
+		Name: "s", URL: "http://core.public/playlist.m3u8",
+		CheckURLs: []string{srv.URL + "/playlist.m3u8", srv.URL + "/dead-cdn.m3u8"},
+	}
+	st := c.probe(context.Background(), s)
+	if !st.Available || st.SourcesUp != 1 || st.SourcesAll != 2 || st.Reason != "" {
+		t.Errorf("one of two CDNs live: got %+v", st)
+	}
+
+	ended.Store(true)
+	st = c.probe(context.Background(), s)
+	if st.Available || st.SourcesUp != 0 || st.Reason == "" {
+		t.Errorf("no CDN live: got %+v", st)
+	}
+	if st.URL != "http://core.public/playlist.m3u8" {
+		t.Errorf("played URL must stay the core URL, got %q", st.URL)
 	}
 }

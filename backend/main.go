@@ -22,13 +22,28 @@ import (
 )
 
 // StreamConfig is one entry of streams.json. URL is what the browser
-// plays; CheckURL (optional) is what the backend probes, e.g. an address
-// that is only reachable inside the Docker network.
+// plays (in the lcsc cluster: the core, which redirects each viewer to a
+// healthy CDN). CheckURLs (optional) are what the backend probes instead,
+// e.g. every CDN of the stream at an address that is only reachable inside
+// the Docker network. CheckURL is the older single-URL form.
 type StreamConfig struct {
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	CheckURL    string `json:"check_url,omitempty"`
-	Description string `json:"description"`
+	Name        string   `json:"name"`
+	URL         string   `json:"url"`
+	CheckURLs   []string `json:"check_urls,omitempty"`
+	CheckURL    string   `json:"check_url,omitempty"`
+	Description string   `json:"description"`
+}
+
+// targets returns the URLs to probe for this stream.
+func (s StreamConfig) targets() []string {
+	t := append([]string(nil), s.CheckURLs...)
+	if s.CheckURL != "" {
+		t = append(t, s.CheckURL)
+	}
+	if len(t) == 0 {
+		t = []string{s.URL}
+	}
+	return t
 }
 
 type Config struct {
@@ -36,14 +51,16 @@ type Config struct {
 	CheckIntervalSeconds int            `json:"check_interval_seconds"`
 }
 
-// Stream is the public status of one stream. CheckURL is internal and is
-// not sent to browsers.
+// Stream is the public status of one stream. Check URLs are internal and
+// are not sent to browsers; only how many of them are live.
 type Stream struct {
 	Name        string `json:"name"`
 	URL         string `json:"url"`
 	Description string `json:"description"`
 	Available   bool   `json:"available"`
 	Reason      string `json:"reason,omitempty"`
+	SourcesUp   int    `json:"sources_up"`
+	SourcesAll  int    `json:"sources_total"`
 	LastChecked string `json:"last_checked"`
 }
 
@@ -70,9 +87,9 @@ type Checker struct {
 
 	mu     sync.RWMutex
 	status StreamStatus
-	// lastSeq remembers the media sequence per stream, to tell a live
+	// lastSeq remembers the media sequence per probed URL, to tell a live
 	// playlist from a stale one that is still being served.
-	lastSeq map[int]seqState
+	lastSeq map[string]seqState
 
 	refreshing  atomic.Bool
 	lastRefresh atomic.Int64
@@ -91,7 +108,7 @@ func loadConfig(path string) (Config, error) {
 		cfg.CheckIntervalSeconds = 30
 	}
 	for i, s := range cfg.Streams {
-		for _, u := range []string{s.URL, s.CheckURL} {
+		for _, u := range append([]string{s.URL}, s.targets()...) {
 			if u == "" {
 				continue
 			}
@@ -110,7 +127,7 @@ func NewChecker(cfg Config) *Checker {
 	return &Checker{
 		cfg:     cfg,
 		client:  &http.Client{Timeout: 5 * time.Second},
-		lastSeq: map[int]seqState{},
+		lastSeq: map[string]seqState{},
 	}
 }
 
@@ -144,14 +161,42 @@ func (c *Checker) fetchPlaylist(ctx context.Context, u string) ([]string, error)
 	return lines, nil
 }
 
-// probe checks that a stream is live: the master playlist and its first
-// variant must load, the variant must not be ended, and its media sequence
-// must have moved since the last check.
-func (c *Checker) probe(ctx context.Context, idx int, s StreamConfig) (bool, string) {
-	target := s.CheckURL
-	if target == "" {
-		target = s.URL
+// probe checks all sources of a stream concurrently. The stream is
+// available if at least one source is live.
+func (c *Checker) probe(ctx context.Context, s StreamConfig) Stream {
+	targets := s.targets()
+	results := make([]string, len(targets)) // "" = live, otherwise reason
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(i int, t string) {
+			defer wg.Done()
+			if ok, reason := c.probeURL(ctx, t); !ok {
+				results[i] = reason
+			}
+		}(i, t)
 	}
+	wg.Wait()
+
+	st := Stream{Name: s.Name, URL: s.URL, Description: s.Description, SourcesAll: len(targets)}
+	for _, r := range results {
+		if r == "" {
+			st.SourcesUp++
+		} else if st.Reason == "" {
+			st.Reason = r
+		}
+	}
+	st.Available = st.SourcesUp > 0
+	if st.Available {
+		st.Reason = ""
+	}
+	return st
+}
+
+// probeURL checks that one playlist is live: the master playlist and its
+// first variant must load, the variant must not be ended, and its media
+// sequence must have moved within staleAfter.
+func (c *Checker) probeURL(ctx context.Context, target string) (bool, string) {
 	lines, err := c.fetchPlaylist(ctx, target)
 	if err != nil {
 		return false, err.Error()
@@ -184,9 +229,9 @@ func (c *Checker) probe(ctx context.Context, idx int, s StreamConfig) (bool, str
 
 	now := time.Now()
 	c.mu.Lock()
-	prev, seen := c.lastSeq[idx]
+	prev, seen := c.lastSeq[target]
 	if !seen || prev.seq != seq {
-		c.lastSeq[idx] = seqState{seq: seq, changed: now}
+		c.lastSeq[target] = seqState{seq: seq, changed: now}
 	}
 	c.mu.Unlock()
 
@@ -207,15 +252,8 @@ func (c *Checker) Update(ctx context.Context) {
 		wg.Add(1)
 		go func(i int, s StreamConfig) {
 			defer wg.Done()
-			ok, reason := c.probe(ctx, i, s)
-			streams[i] = Stream{
-				Name:        s.Name,
-				URL:         s.URL,
-				Description: s.Description,
-				Available:   ok,
-				Reason:      reason,
-				LastChecked: now,
-			}
+			streams[i] = c.probe(ctx, s)
+			streams[i].LastChecked = now
 		}(i, s)
 	}
 	wg.Wait()
@@ -227,8 +265,8 @@ func (c *Checker) Update(ctx context.Context) {
 	c.lastRefresh.Store(time.Now().UnixNano())
 
 	for i, s := range streams {
-		if i >= len(prev) || prev[i].Available != s.Available {
-			log.Printf("Stream %q: available=%v %s", s.Name, s.Available, s.Reason)
+		if i >= len(prev) || prev[i].Available != s.Available || prev[i].SourcesUp != s.SourcesUp {
+			log.Printf("Stream %q: available=%v sources=%d/%d %s", s.Name, s.Available, s.SourcesUp, s.SourcesAll, s.Reason)
 		}
 	}
 }
