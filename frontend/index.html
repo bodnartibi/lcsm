@@ -448,8 +448,11 @@
                 });
 
                 let mediaRecoveries = 0;
+                let networkErrors = 0;
                 hls.loadSource(stream.url);
                 hls.attachMedia(video);
+
+                hls.on(Hls.Events.FRAG_LOADED, () => { networkErrors = 0; });
 
                 hls.on(Hls.Events.MANIFEST_PARSED, () => {
                     loading.style.display = 'none';
@@ -460,8 +463,15 @@
                     if (!data.fatal) return;
                     console.error('HLS fatal error:', data);
                     if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                        // Transient network/CDN problem: keep trying.
-                        hls.startLoad();
+                        if (++networkErrors <= 2) {
+                            // Transient problem: retry the same CDN.
+                            hls.startLoad();
+                        } else {
+                            // The CDN is gone (failed or removed): start over
+                            // from the core, which redirects to a healthy CDN.
+                            console.warn('CDN unreachable, reconnecting via the core');
+                            playStream(index, { muted: video.muted });
+                        }
                     } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 3) {
                         hls.recoverMediaError();
                     } else {

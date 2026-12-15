@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,4 +129,49 @@ func TestStreamIsLiveIfAnySourceIsLive(t *testing.T) {
 	if st.URL != "http://core.public/playlist.m3u8" {
 		t.Errorf("played URL must stay the core URL, got %q", st.URL)
 	}
+}
+
+// lcsc adds a CDN by rewriting streams.json; the backend picks it up
+// without a restart and reports the new number of sources.
+func TestConfigReloadAddsCDN(t *testing.T) {
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:2,\nseg.ts\n")
+	}))
+	defer live.Close()
+
+	write := func(path string, checkURLs ...string) {
+		cfg := Config{CheckIntervalSeconds: 30, Streams: []StreamConfig{{Name: "s", URL: "http://public/p.m3u8", CheckURLs: checkURLs}}}
+		data, _ := json.Marshal(cfg)
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "streams.json")
+	write(path, live.URL+"/a.m3u8")
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := NewChecker(cfg)
+	c.Update(ctx)
+	go watchConfig(ctx, path, 20*time.Millisecond, func(n Config) { c.SetConfig(ctx, n) })
+
+	os.WriteFile(path, []byte("{not json"), 0o644) // ignored
+	time.Sleep(100 * time.Millisecond)
+	write(path, live.URL+"/a.m3u8", live.URL+"/b.m3u8")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := c.Status(); len(st.Streams) == 1 && st.Streams[0].SourcesAll == 2 {
+			if st.Streams[0].SourcesUp != 2 || !st.Streams[0].Available {
+				t.Errorf("unexpected status after reload: %+v", st.Streams[0])
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("reload not applied: %+v", c.Status())
 }

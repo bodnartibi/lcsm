@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -82,6 +83,7 @@ const (
 )
 
 type Checker struct {
+	cfgMu  sync.RWMutex
 	cfg    Config
 	client *http.Client
 
@@ -96,11 +98,15 @@ type Checker struct {
 }
 
 func loadConfig(path string) (Config, error) {
-	var cfg Config
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return cfg, fmt.Errorf("failed to read config file: %w", err)
+		return Config{}, fmt.Errorf("failed to read config file: %w", err)
 	}
+	return parseConfig(data)
+}
+
+func parseConfig(data []byte) (Config, error) {
+	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("failed to parse config file: %w", err)
 	}
@@ -245,10 +251,13 @@ func (c *Checker) probeURL(ctx context.Context, target string) (bool, string) {
 // lock is only held for the swap, so /api/status never waits on network I/O.
 func (c *Checker) Update(ctx context.Context) {
 	now := time.Now().Format(time.RFC3339)
-	streams := make([]Stream, len(c.cfg.Streams))
+	c.cfgMu.RLock()
+	cfgStreams := c.cfg.Streams
+	c.cfgMu.RUnlock()
+	streams := make([]Stream, len(cfgStreams))
 
 	var wg sync.WaitGroup
-	for i, s := range c.cfg.Streams {
+	for i, s := range cfgStreams {
 		wg.Add(1)
 		go func(i int, s StreamConfig) {
 			defer wg.Done()
@@ -271,8 +280,22 @@ func (c *Checker) Update(ctx context.Context) {
 	}
 }
 
+// SetConfig replaces the stream list while running (config reload), e.g.
+// when lcsc adds or removes CDNs, and checks the new list right away. The
+// check interval only changes on restart.
+func (c *Checker) SetConfig(ctx context.Context, cfg Config) {
+	c.cfgMu.Lock()
+	c.cfg.Streams = cfg.Streams
+	c.cfgMu.Unlock()
+	log.Printf("Config reloaded: %d streams", len(cfg.Streams))
+	go c.Update(ctx)
+}
+
 func (c *Checker) Run(ctx context.Context) {
-	ticker := time.NewTicker(time.Duration(c.cfg.CheckIntervalSeconds) * time.Second)
+	c.cfgMu.RLock()
+	interval := c.cfg.CheckIntervalSeconds
+	c.cfgMu.RUnlock()
+	ticker := time.NewTicker(time.Duration(interval) * time.Second)
 	defer ticker.Stop()
 	for {
 		c.Update(ctx)
@@ -373,6 +396,7 @@ func main() {
 
 	checker := NewChecker(cfg)
 	go checker.Run(ctx)
+	go watchConfig(ctx, configPath, 5*time.Second, func(newCfg Config) { checker.SetConfig(ctx, newCfg) })
 
 	srv := &http.Server{
 		Addr:              ":" + port,
@@ -390,5 +414,44 @@ func main() {
 	log.Printf("Starting LCSM backend on port %s", port)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
+	}
+}
+
+// watchConfig polls the config file and calls onChange when its content
+// has changed and reads the same twice in a row (so a file being written is
+// not applied half-written). Invalid content is logged and ignored. lcsc
+// rewrites the file in place, which keeps it visible through the
+// single-file bind mount.
+func watchConfig(ctx context.Context, path string, interval time.Duration, onChange func(Config)) {
+	applied, _ := os.ReadFile(path)
+	var last []byte
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			log.Printf("config reload: %v", err)
+			continue
+		}
+		if bytes.Equal(data, applied) {
+			last = nil
+			continue
+		}
+		if !bytes.Equal(data, last) {
+			last = data
+			continue
+		}
+		applied = data
+		cfg, err := parseConfig(data)
+		if err != nil {
+			log.Printf("config reload: ignoring invalid config: %v", err)
+			continue
+		}
+		onChange(cfg)
 	}
 }
