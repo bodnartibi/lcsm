@@ -302,8 +302,8 @@
         let hls = null;
         let currentStream = null;
         let streams = [];
-        // The first stream (Stream 1) is selected by default and plays as soon
-        // as it is online, until the viewer picks a stream themselves.
+        // Until the viewer picks a stream, the first stream (Stream 1) plays,
+        // or the first one that is online if Stream 1 is not.
         const DEFAULT_STREAM = 0;
         let userChose = false;
         let defaultRetry = null;
@@ -390,23 +390,25 @@
             playStream(Number(item.dataset.index));
         });
 
-        // Selects the default stream until the viewer chooses one. If it is
-        // offline, it is shown as selected and starts on a later status update.
+        // Plays a stream until the viewer chooses one. If none is online, the
+        // default stream is shown as selected, and the first stream that goes
+        // live starts on a later status update.
         function selectDefaultStream() {
             // hls.js removes the src attribute when it is destroyed, so this
             // is "nothing is playing" for both hls.js and native HLS.
             if (userChose || hls || video.getAttribute('src')) return;
             const stream = streams[DEFAULT_STREAM];
             if (!stream) return;
-            if (stream.available) {
-                playStream(DEFAULT_STREAM, { muted: true });
+            const live = stream.available ? DEFAULT_STREAM : streams.findIndex(s => s.available);
+            if (live >= 0) {
+                playStream(live, { muted: true });
                 return;
             }
             currentStream = DEFAULT_STREAM;
             renderStreams();
             currentStreamName.textContent = stream.name;
             currentStreamDescription.textContent =
-                'Offline. Playback starts automatically when the stream goes live.';
+                'Offline. Playback starts automatically when a stream goes live.';
             // Check more often than the 30 s refresh while waiting for it.
             if (!defaultRetry) {
                 defaultRetry = setTimeout(() => { defaultRetry = null; fetchStreams(); }, 5000);
