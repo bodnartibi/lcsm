@@ -89,6 +89,7 @@ A lightweight web-based HLS stream multiplexer that allows users to switch betwe
 | `streams[].id` | string | Unique, `a-z 0-9 -`. Needed for the viewer count and with `play_urls` |
 | `streams[].play_urls` | array | Instead of `url`, when there is no core that redirects viewers: the public playlist URL of each CDN, in the order of `check_urls`. The browser plays `/api/play/<id>` |
 | `check_interval_seconds` | int | How often to check stream availability (default: 30) |
+| `chat` | bool | A chat for every stream that has an `id` (default: true) |
 | `show_viewers` | bool | Count viewers and show the count on the page and in `/api/status` (default: true) |
 
 ## API Endpoints
@@ -125,6 +126,28 @@ The page sends `{"session": "<32 hex digits>", "stream": "<id>"}` every 15 secon
 - Only viewers on the web page are counted, not players such as VLC. Two open tabs are two viewers.
 - The count is informational: anyone can send made-up sessions.
 - It is kept in memory and is back about 15 seconds after a restart.
+
+### Chat
+One chat per stream that has an `id`. People pick a name when they write; there is no registration.
+
+- `GET /api/chat/{id}/events`: server-sent events. `state` has `enabled` and the last 50 `messages`; it comes first, and again when a moderator changes something. `message` is one new message.
+- `POST /api/chat/{id}` with `{"session": "<32 hex digits>", "name": "Anna", "text": "Hi"}`. Errors come as `{"error": "..."}`.
+
+**Limits:** name 2-20 and message 1-300 characters, one message per 2 seconds per person, 10 per second per chat, and 2 requests per second per address (nginx).
+
+**Names** are not protected: anyone can call themselves Anna. The `#tag` after the name is different for each browser.
+
+**Moderation** only works inside the container, so there is no password and nothing to attack from the web:
+
+```bash
+docker exec lcsm-backend ./lcsm-backend chat list           # messages with their numbers
+docker exec lcsm-backend ./lcsm-backend chat delete 12
+docker exec lcsm-backend ./lcsm-backend chat mute 12        # silence the author, delete all they wrote
+docker exec lcsm-backend ./lcsm-backend chat unmute         # allow all muted people again
+docker exec lcsm-backend ./lcsm-backend chat off stream1    # or on
+```
+
+A muted person can come back with a new browser profile; stopping that would need logins. Messages, mutes and on/off are only in memory and are gone after a restart. Without HTTPS, messages travel unencrypted.
 
 ### POST /api/refresh
 Triggers immediate refresh of stream availability status.

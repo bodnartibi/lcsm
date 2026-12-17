@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LCSM - Low Cost Streaming Multiplexer</title>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js" integrity="sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2" crossorigin="anonymous"></script>
+    <script src="/hls-1.7.5.min.js" integrity="sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2"></script>
     <style>
         * {
             margin: 0;
@@ -72,6 +72,7 @@
             display: grid;
             grid-template-columns: 1fr 300px;
             gap: 20px;
+            align-items: start;
         }
 
         @media (max-width: 900px) {
@@ -193,6 +194,55 @@
             color: #888;
         }
 
+        .chat {
+            margin-top: 15px;
+            padding-top: 15px;
+            border-top: 1px solid #333;
+        }
+
+        .chat h3 {
+            border-bottom: none;
+            margin-bottom: 0;
+        }
+
+        .chat-messages {
+            height: 280px;
+            overflow-y: auto;
+            background: #1a1a2e;
+            border-radius: 6px;
+            padding: 8px;
+            margin-bottom: 8px;
+            font-size: 0.85rem;
+        }
+
+        .chat-message {
+            margin-bottom: 6px;
+            overflow: hidden; /* stacked accents must not cover other lines */
+            overflow-wrap: anywhere;
+        }
+
+        .chat-name { font-weight: 600; }
+        .chat-tag { color: #666; font-size: 0.75rem; margin: 0 6px 0 3px; }
+
+        .chat input {
+            width: 100%;
+            padding: 8px;
+            margin-bottom: 8px;
+            background: #1a1a2e;
+            color: #eee;
+            border: 1px solid #333;
+            border-radius: 6px;
+            font: inherit;
+            font-size: 0.85rem;
+        }
+
+        .chat-info {
+            min-height: 1.2em;
+            margin-top: 6px;
+            font-size: 0.75rem;
+            color: #ffaa00;
+        }
+
         .actions {
             margin-top: 15px;
             padding-top: 15px;
@@ -298,6 +348,16 @@
                     <button id="refresh-btn">Refresh Status</button>
                 </div>
                 <div class="last-updated" id="last-updated"></div>
+                <div class="chat" id="chat" hidden>
+                    <h3 id="chat-title">Chat</h3>
+                    <div class="chat-messages" id="chat-messages" role="log"></div>
+                    <form id="chat-form">
+                        <input id="chat-name" placeholder="Your name" aria-label="Your name" minlength="2" maxlength="20" autocomplete="nickname" required>
+                        <input id="chat-text" placeholder="Message" aria-label="Message" maxlength="300" autocomplete="off" required>
+                        <button id="chat-send">Send</button>
+                    </form>
+                    <div class="chat-info" id="chat-info" role="status"></div>
+                </div>
             </div>
         </div>
     </div>
@@ -335,6 +395,7 @@
                 const data = await response.json();
 
                 streams = data.streams || [];
+                chatOn = Boolean(data.chat);
                 renderStreams();
                 selectDefaultStream();
                 renderCurrentDetails();
@@ -355,6 +416,7 @@
         }
 
         function renderStreams() {
+            syncChat();
             if (streams.length === 0) {
                 streamsContainer.innerHTML = '<p style="color: #666; text-align: center;">No streams configured</p>';
                 return;
@@ -404,8 +466,9 @@
         // ID that only lives as long as the page (no cookie). The answer has
         // the current counts of all streams.
         // Not crypto.randomUUID(): that one needs https.
-        const viewerSession = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        const randomID = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
             b => b.toString(16).padStart(2, '0')).join('');
+        const viewerSession = randomID();
         let reported = false;
 
         // Not paused and not waiting for data (e.g. the stream has ended).
@@ -447,6 +510,115 @@
         }
         window.addEventListener('pagehide', reportLeave);
         setInterval(reportViewer, 15000);
+
+        // --- chat ---
+        // One chat per stream. New messages arrive as server-sent events. The
+        // browser remembers the name and a random ID, from which the server
+        // makes the #tag that tells apart people with the same name.
+        let chatOn = false;
+        let chatStream = null;
+        let chatEvents = null;
+        let chatRetry = null;
+        const chatMessages = document.getElementById('chat-messages');
+        const chatName = document.getElementById('chat-name');
+        const chatText = document.getElementById('chat-text');
+        const chatSend = document.getElementById('chat-send');
+        const chatInfo = document.getElementById('chat-info');
+
+        // Private windows may refuse to store anything.
+        const store = {
+            get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+            set(key, value) { try { localStorage.setItem(key, value); } catch { /* not remembered */ } }
+        };
+        const chatSession = store.get('chat-session') || randomID();
+        store.set('chat-session', chatSession);
+        chatName.value = store.get('chat-name') || '';
+
+        // Opens the chat of the selected stream, if it is not open yet.
+        function syncChat() {
+            const stream = chatOn ? streams[currentStream] : null;
+            const id = stream?.id || null;
+            if (id === chatStream) return;
+            chatStream = id;
+            document.getElementById('chat').hidden = !id;
+            if (id) document.getElementById('chat-title').textContent = `Chat · ${stream.name}`;
+            chatMessages.replaceChildren();
+            chatInfo.textContent = '';
+            connectChat();
+        }
+
+        function connectChat() {
+            clearTimeout(chatRetry);
+            chatEvents?.close();
+            chatEvents = null;
+            if (!chatStream) return;
+            const events = chatEvents = new EventSource(`${API_URL}/chat/${chatStream}/events`);
+            // Everything at once: at the start, after a reconnect, and when a
+            // moderator changed something.
+            events.addEventListener('state', (event) => {
+                const state = JSON.parse(event.data);
+                chatMessages.replaceChildren(...state.messages.map(chatLine));
+                chatMessages.scrollTop = chatMessages.scrollHeight;
+                for (const el of [chatName, chatText, chatSend]) el.disabled = !state.enabled;
+                chatInfo.textContent = state.enabled ? '' : 'The chat is turned off.';
+            });
+            events.addEventListener('message', (event) => {
+                if (!event.data) return;
+                // Follow new messages unless the viewer has scrolled up.
+                const atEnd = chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < 40;
+                chatMessages.append(chatLine(JSON.parse(event.data)));
+                while (chatMessages.children.length > 200) chatMessages.firstChild.remove();
+                if (atEnd) chatMessages.scrollTop = chatMessages.scrollHeight;
+            });
+            // The browser reconnects by itself, except after an HTTP error.
+            events.addEventListener('error', () => {
+                if (events === chatEvents && events.readyState === EventSource.CLOSED) {
+                    chatRetry = setTimeout(connectChat, 5000);
+                }
+            });
+        }
+
+        // Only textContent: what people write is never treated as HTML.
+        function chatLine(message) {
+            const part = (className, text) => {
+                const el = document.createElement('span');
+                el.className = className;
+                el.textContent = text;
+                return el;
+            };
+            const line = document.createElement('div');
+            line.className = 'chat-message';
+            line.title = new Date(message.time).toLocaleTimeString();
+            const name = part('chat-name', message.name);
+            name.style.color = `hsl(${parseInt(message.tag, 16) % 360} 70% 70%)`;
+            line.append(name, part('chat-tag', `#${message.tag}`), part('chat-text', message.text));
+            return line;
+        }
+
+        document.getElementById('chat-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const text = chatText.value;
+            if (!chatStream || !text.trim()) return;
+            store.set('chat-name', chatName.value.trim());
+            chatSend.disabled = true;
+            chatInfo.textContent = '';
+            try {
+                const response = await fetch(`${API_URL}/chat/${chatStream}`, {
+                    method: 'POST',
+                    body: JSON.stringify({ session: chatSession, name: chatName.value, text })
+                });
+                if (response.ok) {
+                    chatText.value = '';
+                } else {
+                    const answer = await response.json().catch(() => ({}));
+                    chatInfo.textContent = answer.error || 'Not sent, try again in a moment.';
+                }
+            } catch {
+                chatInfo.textContent = 'Not sent: no connection.';
+            }
+            chatSend.disabled = chatText.disabled;
+            chatText.focus();
+        });
 
         function escapeHtml(text) {
             return String(text ?? '').replace(/[&<>"']/g, c => ({

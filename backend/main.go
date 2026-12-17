@@ -67,6 +67,8 @@ type Config struct {
 	CheckIntervalSeconds int            `json:"check_interval_seconds"`
 	// ShowViewers: count viewers and show the count to everyone (default true).
 	ShowViewers *bool `json:"show_viewers,omitempty"`
+	// Chat: one chat per stream that has an id (default true).
+	Chat *bool `json:"chat,omitempty"`
 }
 
 // Stream is the public status of one stream. Check URLs are internal and
@@ -87,6 +89,7 @@ type Stream struct {
 type StreamStatus struct {
 	Streams     []Stream `json:"streams"`
 	LastUpdated string   `json:"last_updated"`
+	Chat        bool     `json:"chat"`
 }
 
 var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -109,6 +112,7 @@ type Checker struct {
 	client *http.Client
 
 	viewers *Viewers
+	chat    *Chat
 
 	mu     sync.RWMutex
 	status StreamStatus
@@ -173,6 +177,7 @@ func NewChecker(cfg Config) *Checker {
 		cfg:     cfg,
 		client:  &http.Client{Timeout: 5 * time.Second},
 		viewers: NewViewers(),
+		chat:    NewChat(),
 		lastSeq: map[string]seqState{},
 		live:    map[string][]string{},
 		next:    map[string]int{},
@@ -355,6 +360,7 @@ func (c *Checker) SetConfig(ctx context.Context, cfg Config) {
 	c.cfgMu.Lock()
 	c.cfg.Streams = cfg.Streams
 	c.cfg.ShowViewers = cfg.ShowViewers
+	c.cfg.Chat = cfg.Chat
 	c.cfgMu.Unlock()
 	log.Printf("Config reloaded: %d streams", len(cfg.Streams))
 	go c.Update(ctx)
@@ -397,6 +403,7 @@ func (c *Checker) Status() StreamStatus {
 	c.mu.RLock()
 	st := c.status
 	c.mu.RUnlock()
+	st.Chat = c.chatEnabled()
 	if !c.showViewers() {
 		return st
 	}
@@ -415,6 +422,24 @@ func (c *Checker) showViewers() bool {
 	c.cfgMu.RLock()
 	defer c.cfgMu.RUnlock()
 	return c.cfg.ShowViewers == nil || *c.cfg.ShowViewers
+}
+
+func (c *Checker) chatEnabled() bool {
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	return c.cfg.Chat == nil || *c.cfg.Chat
+}
+
+func (c *Checker) streamIDs() []string {
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	var ids []string
+	for _, s := range c.cfg.Streams {
+		if s.ID != "" {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
 }
 
 func (c *Checker) hasStream(id string) bool {
@@ -472,6 +497,7 @@ func newMux(ctx context.Context, c *Checker) http.Handler {
 		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 	})
 	mux.HandleFunc("/api/viewers", handleViewers(c))
+	mux.HandleFunc("/api/chat/", handleChat(ctx, c))
 	mux.HandleFunc("/api/refresh", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -490,6 +516,9 @@ func newMux(ctx context.Context, c *Checker) http.Handler {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "chat" {
+		os.Exit(adminCommand(adminSocket, os.Args[2:], os.Stdout, os.Stderr))
+	}
 	configPath := os.Getenv("LCSM_CONFIG_PATH")
 	if configPath == "" {
 		configPath = "/etc/lcsm/streams.json"
@@ -511,6 +540,7 @@ func main() {
 
 	checker := NewChecker(cfg)
 	go checker.Run(ctx)
+	go serveAdmin(ctx, checker, adminSocket)
 	go watchConfig(ctx, configPath, 5*time.Second, func(newCfg Config) { checker.SetConfig(ctx, newCfg) })
 
 	srv := &http.Server{
