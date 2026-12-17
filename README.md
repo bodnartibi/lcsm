@@ -86,9 +86,10 @@ A lightweight web-based HLS stream multiplexer that allows users to switch betwe
 | `streams[].url` | string | HLS playlist URL (.m3u8) |
 | `streams[].description` | string | Optional description |
 | `streams[].check_urls` | array | Optional. Playlist URLs the backend checks instead of `url`, e.g. each CDN at its internal address. Not shown to browsers |
-| `streams[].id` | string | Needed with `play_urls`: unique, `a-z 0-9 -` |
+| `streams[].id` | string | Unique, `a-z 0-9 -`. Needed for the viewer count and with `play_urls` |
 | `streams[].play_urls` | array | Instead of `url`, when there is no core that redirects viewers: the public playlist URL of each CDN, in the order of `check_urls`. The browser plays `/api/play/<id>` |
 | `check_interval_seconds` | int | How often to check stream availability (default: 30) |
+| `show_viewers` | bool | Count viewers and show the count on the page and in `/api/status` (default: true) |
 
 ## API Endpoints
 
@@ -103,16 +104,27 @@ Returns current stream status with availability information.
 {
   "streams": [
     {
+      "id": "stream1",
       "name": "Stream Name",
       "url": "http://example.com/stream.m3u8",
       "description": "Description",
       "available": true,
+      "viewers": 12,
       "last_checked": "2024-01-15T10:30:00Z"
     }
   ],
   "last_updated": "2024-01-15T10:30:00Z"
 }
 ```
+
+### POST /api/viewers
+The page sends `{"session": "<32 hex digits>", "stream": "<id>"}` every 15 seconds while its video plays, and `{"session": "...", "leave": true}` when it is paused or closed. The answer has the current counts: `{"viewers": {"stream1": 12}}`.
+
+- A viewer who stops reporting is dropped after 75 seconds.
+- The session is a random ID that lives as long as the open page. There is no cookie, and no IP address is stored.
+- Only viewers on the web page are counted, not players such as VLC. Two open tabs are two viewers.
+- The count is informational: anyone can send made-up sessions.
+- It is kept in memory and is back about 15 seconds after a restart.
 
 ### POST /api/refresh
 Triggers immediate refresh of stream availability status.

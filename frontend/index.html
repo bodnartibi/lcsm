@@ -181,6 +181,13 @@
             color: #ff4444;
         }
 
+        .viewers {
+            margin-left: auto;
+            margin-right: 8px;
+            font-size: 0.8rem;
+            color: #aaa;
+        }
+
         .stream-description {
             font-size: 0.8rem;
             color: #888;
@@ -330,6 +337,7 @@
                 streams = data.streams || [];
                 renderStreams();
                 selectDefaultStream();
+                renderCurrentDetails();
 
                 connectionStatus.className = 'status-dot online';
                 connectionText.textContent = 'Connected';
@@ -357,6 +365,7 @@
                      data-index="${index}" title="${escapeHtml(stream.reason || '')}">
                     <div class="stream-item-header">
                         <span class="stream-name">${escapeHtml(stream.name)}</span>
+                        ${viewerCount(stream) ? `<span class="viewers" title="${viewerCount(stream)} watching">👁 ${viewerCount(stream)}</span>` : ''}
                         <span class="stream-status ${stream.available ? 'available' : 'unavailable'}">
                             ${stream.available ? 'Online' : 'Offline'}
                         </span>
@@ -364,6 +373,11 @@
                     <div class="stream-description">${escapeHtml(streamDetails(stream))}</div>
                 </div>
             `).join('');
+        }
+
+        // Viewers to show: nothing for an offline stream or without viewers.
+        function viewerCount(stream) {
+            return stream.available ? Number(stream.viewers) || 0 : 0;
         }
 
         // "Live on 2/2 CDNs" (only when the stream has several sources).
@@ -375,6 +389,64 @@
             }
             return parts.join(' · ');
         }
+
+        // The line under the player, e.g. "12 watching · Main stage".
+        function renderCurrentDetails() {
+            const stream = streams[currentStream];
+            if (!stream || !stream.available) return;
+            const n = viewerCount(stream);
+            currentStreamDescription.textContent =
+                [n ? `${n} watching` : '', streamDetails(stream)].filter(Boolean).join(' · ');
+        }
+
+        // --- viewer count ---
+        // While the video plays, the page reports it every 15 s with a random
+        // ID that only lives as long as the page (no cookie). The answer has
+        // the current counts of all streams.
+        // Not crypto.randomUUID(): that one needs https.
+        const viewerSession = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            b => b.toString(16).padStart(2, '0')).join('');
+        let reported = false;
+
+        // Not paused and not waiting for data (e.g. the stream has ended).
+        function isWatching() {
+            return !video.paused && !video.ended && video.readyState >= 3;
+        }
+
+        async function reportViewer() {
+            const stream = streams[currentStream];
+            if (!stream || !stream.id || stream.viewers === undefined || !isWatching()) return;
+            reported = true;
+            try {
+                const response = await fetch(`${API_URL}/viewers`, {
+                    method: 'POST',
+                    body: JSON.stringify({ session: viewerSession, stream: stream.id })
+                });
+                if (!response.ok) return;
+                const counts = (await response.json()).viewers;
+                streams.forEach(s => { if (s.viewers !== undefined) s.viewers = counts[s.id] || 0; });
+                renderStreams();
+                renderCurrentDetails();
+            } catch (error) {
+                console.log('Viewer report failed:', error);
+            }
+        }
+
+        // sendBeacon also arrives when the page is being closed.
+        function reportLeave() {
+            if (!reported) return;
+            reported = false;
+            navigator.sendBeacon(`${API_URL}/viewers`, JSON.stringify({ session: viewerSession, leave: true }));
+        }
+
+        video.addEventListener('playing', reportViewer);
+        // Switching streams also stops the video for a moment ("emptied", often
+        // without "pause"): only a stop that lasts counts as leaving.
+        for (const stop of ['pause', 'emptied']) {
+            video.addEventListener(stop, () => setTimeout(() => { if (video.paused) reportLeave(); }, 3000));
+        }
+        window.addEventListener('pagehide', reportLeave);
+        setInterval(reportViewer, 15000);
 
         function escapeHtml(text) {
             return String(text ?? '').replace(/[&<>"']/g, c => ({
@@ -432,7 +504,7 @@
             renderStreams();
 
             currentStreamName.textContent = stream.name;
-            currentStreamDescription.textContent = streamDetails(stream);
+            renderCurrentDetails();
 
             loading.style.display = 'block';
             errorMessage.style.display = 'none';

@@ -65,11 +65,14 @@ func (s StreamConfig) playURL() string {
 type Config struct {
 	Streams              []StreamConfig `json:"streams"`
 	CheckIntervalSeconds int            `json:"check_interval_seconds"`
+	// ShowViewers: count viewers and show the count to everyone (default true).
+	ShowViewers *bool `json:"show_viewers,omitempty"`
 }
 
 // Stream is the public status of one stream. Check URLs are internal and
 // are not sent to browsers; only how many of them are live.
 type Stream struct {
+	ID          string `json:"id,omitempty"`
 	Name        string `json:"name"`
 	URL         string `json:"url"`
 	Description string `json:"description"`
@@ -77,6 +80,7 @@ type Stream struct {
 	Reason      string `json:"reason,omitempty"`
 	SourcesUp   int    `json:"sources_up"`
 	SourcesAll  int    `json:"sources_total"`
+	Viewers     *int   `json:"viewers,omitempty"`
 	LastChecked string `json:"last_checked"`
 }
 
@@ -103,6 +107,8 @@ type Checker struct {
 	cfgMu  sync.RWMutex
 	cfg    Config
 	client *http.Client
+
+	viewers *Viewers
 
 	mu     sync.RWMutex
 	status StreamStatus
@@ -136,11 +142,13 @@ func parseConfig(data []byte) (Config, error) {
 	}
 	ids := map[string]bool{}
 	for i, s := range cfg.Streams {
-		if len(s.PlayURLs) > 0 {
+		if s.ID != "" || len(s.PlayURLs) > 0 {
 			if !validID.MatchString(s.ID) || ids[s.ID] {
-				return cfg, fmt.Errorf("stream %d (%s): play_urls need a unique id (a-z, 0-9, -)", i, s.Name)
+				return cfg, fmt.Errorf("stream %d (%s): id must be unique and only have a-z, 0-9, - (play_urls need one)", i, s.Name)
 			}
 			ids[s.ID] = true
+		}
+		if len(s.PlayURLs) > 0 {
 			if len(s.CheckURLs) != len(s.PlayURLs) {
 				return cfg, fmt.Errorf("stream %d (%s): play_urls and check_urls must have the same length", i, s.Name)
 			}
@@ -164,6 +172,7 @@ func NewChecker(cfg Config) *Checker {
 	return &Checker{
 		cfg:     cfg,
 		client:  &http.Client{Timeout: 5 * time.Second},
+		viewers: NewViewers(),
 		lastSeq: map[string]seqState{},
 		live:    map[string][]string{},
 		next:    map[string]int{},
@@ -219,7 +228,7 @@ func (c *Checker) probe(ctx context.Context, s StreamConfig) (Stream, []string) 
 	wg.Wait()
 
 	var live []string
-	st := Stream{Name: s.Name, URL: s.playURL(), Description: s.Description, SourcesAll: len(targets)}
+	st := Stream{ID: s.ID, Name: s.Name, URL: s.playURL(), Description: s.Description, SourcesAll: len(targets)}
 	for i, r := range results {
 		if r == "" {
 			st.SourcesUp++
@@ -345,6 +354,7 @@ func (c *Checker) Update(ctx context.Context) {
 func (c *Checker) SetConfig(ctx context.Context, cfg Config) {
 	c.cfgMu.Lock()
 	c.cfg.Streams = cfg.Streams
+	c.cfg.ShowViewers = cfg.ShowViewers
 	c.cfgMu.Unlock()
 	log.Printf("Config reloaded: %d streams", len(cfg.Streams))
 	go c.Update(ctx)
@@ -382,10 +392,40 @@ func (c *Checker) TriggerRefresh(ctx context.Context) bool {
 	return true
 }
 
+// Status returns the result of the last check with the current viewer counts.
 func (c *Checker) Status() StreamStatus {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.status
+	st := c.status
+	c.mu.RUnlock()
+	if !c.showViewers() {
+		return st
+	}
+	counts := c.viewers.Counts()
+	st.Streams = append([]Stream(nil), st.Streams...) // c.status is shared
+	for i, s := range st.Streams {
+		if s.ID != "" {
+			n := counts[s.ID]
+			st.Streams[i].Viewers = &n
+		}
+	}
+	return st
+}
+
+func (c *Checker) showViewers() bool {
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	return c.cfg.ShowViewers == nil || *c.cfg.ShowViewers
+}
+
+func (c *Checker) hasStream(id string) bool {
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	for _, s := range c.cfg.Streams {
+		if id != "" && s.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -431,6 +471,7 @@ func newMux(ctx context.Context, c *Checker) http.Handler {
 		}
 		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 	})
+	mux.HandleFunc("/api/viewers", handleViewers(c))
 	mux.HandleFunc("/api/refresh", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
