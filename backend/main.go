@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,9 +28,15 @@ import (
 // healthy CDN). CheckURLs (optional) are what the backend probes instead,
 // e.g. every CDN of the stream at an address that is only reachable inside
 // the Docker network. CheckURL is the older single-URL form.
+//
+// Without a core that viewers can reach (push mode), PlayURLs lists the
+// public playlist URLs of the CDNs, in the order of CheckURLs. The browser
+// then plays /api/play/<ID>, which redirects each viewer to a live CDN.
 type StreamConfig struct {
+	ID          string   `json:"id,omitempty"`
 	Name        string   `json:"name"`
-	URL         string   `json:"url"`
+	URL         string   `json:"url,omitempty"`
+	PlayURLs    []string `json:"play_urls,omitempty"`
 	CheckURLs   []string `json:"check_urls,omitempty"`
 	CheckURL    string   `json:"check_url,omitempty"`
 	Description string   `json:"description"`
@@ -45,6 +52,14 @@ func (s StreamConfig) targets() []string {
 		t = []string{s.URL}
 	}
 	return t
+}
+
+// playURL is what the browser plays.
+func (s StreamConfig) playURL() string {
+	if len(s.PlayURLs) > 0 {
+		return "/api/play/" + s.ID
+	}
+	return s.URL
 }
 
 type Config struct {
@@ -70,6 +85,8 @@ type StreamStatus struct {
 	LastUpdated string   `json:"last_updated"`
 }
 
+var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
 type seqState struct {
 	seq     string
 	changed time.Time
@@ -92,6 +109,10 @@ type Checker struct {
 	// lastSeq remembers the media sequence per probed URL, to tell a live
 	// playlist from a stale one that is still being served.
 	lastSeq map[string]seqState
+	// live lists the play URLs per stream ID whose CDN passed the last
+	// check; next is the round-robin position.
+	live map[string][]string
+	next map[string]int
 
 	refreshing  atomic.Bool
 	lastRefresh atomic.Int64
@@ -113,8 +134,18 @@ func parseConfig(data []byte) (Config, error) {
 	if cfg.CheckIntervalSeconds <= 0 {
 		cfg.CheckIntervalSeconds = 30
 	}
+	ids := map[string]bool{}
 	for i, s := range cfg.Streams {
-		for _, u := range append([]string{s.URL}, s.targets()...) {
+		if len(s.PlayURLs) > 0 {
+			if !validID.MatchString(s.ID) || ids[s.ID] {
+				return cfg, fmt.Errorf("stream %d (%s): play_urls need a unique id (a-z, 0-9, -)", i, s.Name)
+			}
+			ids[s.ID] = true
+			if len(s.CheckURLs) != len(s.PlayURLs) {
+				return cfg, fmt.Errorf("stream %d (%s): play_urls and check_urls must have the same length", i, s.Name)
+			}
+		}
+		for _, u := range append(append([]string{s.URL}, s.PlayURLs...), s.targets()...) {
 			if u == "" {
 				continue
 			}
@@ -122,8 +153,8 @@ func parseConfig(data []byte) (Config, error) {
 				return cfg, fmt.Errorf("stream %d (%s): invalid URL %q", i, s.Name, u)
 			}
 		}
-		if s.URL == "" {
-			return cfg, fmt.Errorf("stream %d (%s): url is required", i, s.Name)
+		if s.URL == "" && len(s.PlayURLs) == 0 {
+			return cfg, fmt.Errorf("stream %d (%s): url or play_urls is required", i, s.Name)
 		}
 	}
 	return cfg, nil
@@ -134,6 +165,8 @@ func NewChecker(cfg Config) *Checker {
 		cfg:     cfg,
 		client:  &http.Client{Timeout: 5 * time.Second},
 		lastSeq: map[string]seqState{},
+		live:    map[string][]string{},
+		next:    map[string]int{},
 	}
 }
 
@@ -168,8 +201,9 @@ func (c *Checker) fetchPlaylist(ctx context.Context, u string) ([]string, error)
 }
 
 // probe checks all sources of a stream concurrently. The stream is
-// available if at least one source is live.
-func (c *Checker) probe(ctx context.Context, s StreamConfig) Stream {
+// available if at least one source is live. The second result lists the
+// play URLs of the live sources.
+func (c *Checker) probe(ctx context.Context, s StreamConfig) (Stream, []string) {
 	targets := s.targets()
 	results := make([]string, len(targets)) // "" = live, otherwise reason
 	var wg sync.WaitGroup
@@ -184,10 +218,14 @@ func (c *Checker) probe(ctx context.Context, s StreamConfig) Stream {
 	}
 	wg.Wait()
 
-	st := Stream{Name: s.Name, URL: s.URL, Description: s.Description, SourcesAll: len(targets)}
-	for _, r := range results {
+	var live []string
+	st := Stream{Name: s.Name, URL: s.playURL(), Description: s.Description, SourcesAll: len(targets)}
+	for i, r := range results {
 		if r == "" {
 			st.SourcesUp++
+			if i < len(s.PlayURLs) {
+				live = append(live, s.PlayURLs[i])
+			}
 		} else if st.Reason == "" {
 			st.Reason = r
 		}
@@ -196,7 +234,21 @@ func (c *Checker) probe(ctx context.Context, s StreamConfig) Stream {
 	if st.Available {
 		st.Reason = ""
 	}
-	return st
+	return st, live
+}
+
+// Pick returns the play URL of the next live CDN of a stream
+// (round-robin), or "" if none is live or the stream is unknown.
+func (c *Checker) Pick(id string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	urls := c.live[id]
+	if len(urls) == 0 {
+		return ""
+	}
+	i := c.next[id] % len(urls)
+	c.next[id] = i + 1
+	return urls[i]
 }
 
 // probeURL checks that one playlist is live: the master playlist and its
@@ -255,13 +307,14 @@ func (c *Checker) Update(ctx context.Context) {
 	cfgStreams := c.cfg.Streams
 	c.cfgMu.RUnlock()
 	streams := make([]Stream, len(cfgStreams))
+	liveURLs := make([][]string, len(cfgStreams))
 
 	var wg sync.WaitGroup
 	for i, s := range cfgStreams {
 		wg.Add(1)
 		go func(i int, s StreamConfig) {
 			defer wg.Done()
-			streams[i] = c.probe(ctx, s)
+			streams[i], liveURLs[i] = c.probe(ctx, s)
 			streams[i].LastChecked = now
 		}(i, s)
 	}
@@ -270,6 +323,12 @@ func (c *Checker) Update(ctx context.Context) {
 	c.mu.Lock()
 	prev := c.status.Streams
 	c.status = StreamStatus{Streams: streams, LastUpdated: now}
+	c.live = map[string][]string{}
+	for i, s := range cfgStreams {
+		if len(liveURLs[i]) > 0 {
+			c.live[s.ID] = liveURLs[i]
+		}
+	}
 	c.mu.Unlock()
 	c.lastRefresh.Store(time.Now().UnixNano())
 
@@ -356,6 +415,21 @@ func newMux(ctx context.Context, c *Checker) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, c.Status())
+	})
+	// Sends a viewer to a live CDN. The player follows the redirect and
+	// loads everything else from that CDN.
+	mux.HandleFunc("/api/play/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		target := c.Pick(strings.TrimPrefix(r.URL.Path, "/api/play/"))
+		if target == "" {
+			http.Error(w, "Stream is offline", http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 	})
 	mux.HandleFunc("/api/refresh", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

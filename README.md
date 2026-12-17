@@ -85,9 +85,15 @@ A lightweight web-based HLS stream multiplexer that allows users to switch betwe
 | `streams[].name` | string | Display name for the stream |
 | `streams[].url` | string | HLS playlist URL (.m3u8) |
 | `streams[].description` | string | Optional description |
+| `streams[].check_urls` | array | Optional. Playlist URLs the backend checks instead of `url`, e.g. each CDN at its internal address. Not shown to browsers |
+| `streams[].id` | string | Needed with `play_urls`: unique, `a-z 0-9 -` |
+| `streams[].play_urls` | array | Instead of `url`, when there is no core that redirects viewers: the public playlist URL of each CDN, in the order of `check_urls`. The browser plays `/api/play/<id>` |
 | `check_interval_seconds` | int | How often to check stream availability (default: 30) |
 
 ## API Endpoints
+
+### GET /api/play/{id}
+For streams with `play_urls`: redirects (307) to a CDN that was live at the last check, round-robin. 404 if none is.
 
 ### GET /api/status
 Returns current stream status with availability information.

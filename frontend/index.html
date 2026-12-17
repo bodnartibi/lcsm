@@ -468,8 +468,8 @@
                             hls.startLoad();
                         } else {
                             // The CDN is gone (failed or removed): start over
-                            // from the core, which redirects to a healthy CDN.
-                            console.warn('CDN unreachable, reconnecting via the core');
+                            // from stream.url, which redirects to a healthy CDN.
+                            console.warn('CDN unreachable, reconnecting to another one');
                             playStream(index, { muted: video.muted });
                         }
                     } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 3) {

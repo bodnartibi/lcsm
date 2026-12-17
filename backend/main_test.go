@@ -116,13 +116,13 @@ func TestStreamIsLiveIfAnySourceIsLive(t *testing.T) {
 		Name: "s", URL: "http://core.public/playlist.m3u8",
 		CheckURLs: []string{srv.URL + "/playlist.m3u8", srv.URL + "/dead-cdn.m3u8"},
 	}
-	st := c.probe(context.Background(), s)
+	st, _ := c.probe(context.Background(), s)
 	if !st.Available || st.SourcesUp != 1 || st.SourcesAll != 2 || st.Reason != "" {
 		t.Errorf("one of two CDNs live: got %+v", st)
 	}
 
 	ended.Store(true)
-	st = c.probe(context.Background(), s)
+	st, _ = c.probe(context.Background(), s)
 	if st.Available || st.SourcesUp != 0 || st.Reason == "" {
 		t.Errorf("no CDN live: got %+v", st)
 	}
@@ -174,4 +174,76 @@ func TestConfigReloadAddsCDN(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("reload not applied: %+v", c.Status())
+}
+
+// Push mode: no core to play from. The browser gets /api/play/<id>, which
+// redirects viewers round-robin to the CDNs that are live.
+func TestPlayRedirectsToLiveCDNs(t *testing.T) {
+	var seq atomic.Int64
+	var up, down atomic.Bool
+	cdn1, cdn2 := hlsServer(&seq, &up), hlsServer(&seq, &down)
+	defer cdn1.Close()
+	defer cdn2.Close()
+	const url1, url2 = "http://cdn.example:8081/playlist.m3u8", "http://cdn.example:8082/playlist.m3u8"
+
+	c := NewChecker(Config{Streams: []StreamConfig{{
+		ID: "one", Name: "One",
+		PlayURLs:  []string{url1, url2},
+		CheckURLs: []string{cdn1.URL + "/playlist.m3u8", cdn2.URL + "/playlist.m3u8"},
+	}}})
+	h := newMux(context.Background(), c)
+	get := func(path string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Header().Get("Access-Control-Allow-Origin") != "*" && w.Code == http.StatusTemporaryRedirect {
+			t.Error("redirect has no CORS header")
+		}
+		return w.Code, w.Header().Get("Location")
+	}
+
+	if code, _ := get("/api/play/one"); code != http.StatusNotFound {
+		t.Errorf("before the first check: HTTP %d, want 404", code)
+	}
+	c.Update(context.Background())
+	if got := c.Status().Streams[0].URL; got != "/api/play/one" {
+		t.Errorf("stream URL = %q", got)
+	}
+	seen := map[string]int{}
+	for i := 0; i < 4; i++ {
+		code, loc := get("/api/play/one")
+		if code != http.StatusTemporaryRedirect {
+			t.Fatalf("HTTP %d, want 307", code)
+		}
+		seen[loc]++
+	}
+	if seen[url1] != 2 || seen[url2] != 2 {
+		t.Errorf("not round-robin: %v", seen)
+	}
+
+	down.Store(true) // the second CDN is no longer live
+	c.Update(context.Background())
+	for i := 0; i < 3; i++ {
+		if _, loc := get("/api/play/one"); loc != url1 {
+			t.Errorf("sent to %q, want the live CDN", loc)
+		}
+	}
+	if code, _ := get("/api/play/unknown"); code != http.StatusNotFound {
+		t.Errorf("unknown stream: HTTP %d, want 404", code)
+	}
+}
+
+func TestPlayURLsAreValidated(t *testing.T) {
+	for name, streams := range map[string]string{
+		"no id":          `{"name":"a","play_urls":["http://x/p"],"check_urls":["http://y/p"]}`,
+		"bad id":         `{"id":"../x","name":"a","play_urls":["http://x/p"],"check_urls":["http://y/p"]}`,
+		"length differs": `{"id":"a","name":"a","play_urls":["http://x/p","http://z/p"],"check_urls":["http://y/p"]}`,
+		"bad scheme":     `{"id":"a","name":"a","play_urls":["javascript:1"],"check_urls":["http://y/p"]}`,
+		"nothing":        `{"id":"a","name":"a"}`,
+		"duplicate id": `{"id":"a","name":"a","play_urls":["http://x/p"],"check_urls":["http://y/p"]},
+			{"id":"a","name":"b","play_urls":["http://x/p"],"check_urls":["http://y/p"]}`,
+	} {
+		if _, err := parseConfig([]byte(`{"streams":[` + streams + `]}`)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
 }
