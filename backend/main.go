@@ -69,6 +69,10 @@ type Config struct {
 	ShowViewers *bool `json:"show_viewers,omitempty"`
 	// Chat: one chat per stream that has an id (default true).
 	Chat *bool `json:"chat,omitempty"`
+	// Topology: the tree of CDN nodes (lcsc cdn_nodes), shown read-only on
+	// the page when ShowTopology is true (default false).
+	Topology     []TopologyNode `json:"topology,omitempty"`
+	ShowTopology *bool          `json:"show_topology,omitempty"`
 }
 
 // Stream is the public status of one stream. Check URLs are internal and
@@ -90,6 +94,8 @@ type StreamStatus struct {
 	Streams     []Stream `json:"streams"`
 	LastUpdated string   `json:"last_updated"`
 	Chat        bool     `json:"chat"`
+	// Topology: /api/topology has the tree of CDN nodes.
+	Topology bool `json:"topology"`
 }
 
 var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -114,8 +120,9 @@ type Checker struct {
 	viewers *Viewers
 	chat    *Chat
 
-	mu     sync.RWMutex
-	status StreamStatus
+	mu       sync.RWMutex
+	status   StreamStatus
+	topology TopologyStatus
 	// lastSeq remembers the media sequence per probed URL, to tell a live
 	// playlist from a stale one that is still being served.
 	lastSeq map[string]seqState
@@ -168,6 +175,9 @@ func parseConfig(data []byte) (Config, error) {
 		if s.URL == "" && len(s.PlayURLs) == 0 {
 			return cfg, fmt.Errorf("stream %d (%s): url or play_urls is required", i, s.Name)
 		}
+	}
+	if err := validateTopology(cfg.Topology); err != nil {
+		return cfg, err
 	}
 	return cfg, nil
 }
@@ -324,6 +334,11 @@ func (c *Checker) Update(ctx context.Context) {
 	liveURLs := make([][]string, len(cfgStreams))
 
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		c.UpdateTopology(ctx)
+	}()
 	for i, s := range cfgStreams {
 		wg.Add(1)
 		go func(i int, s StreamConfig) {
@@ -361,6 +376,8 @@ func (c *Checker) SetConfig(ctx context.Context, cfg Config) {
 	c.cfg.Streams = cfg.Streams
 	c.cfg.ShowViewers = cfg.ShowViewers
 	c.cfg.Chat = cfg.Chat
+	c.cfg.Topology = cfg.Topology
+	c.cfg.ShowTopology = cfg.ShowTopology
 	c.cfgMu.Unlock()
 	log.Printf("Config reloaded: %d streams", len(cfg.Streams))
 	go c.Update(ctx)
@@ -404,6 +421,7 @@ func (c *Checker) Status() StreamStatus {
 	st := c.status
 	c.mu.RUnlock()
 	st.Chat = c.chatEnabled()
+	st.Topology = c.showTopology()
 	if !c.showViewers() {
 		return st
 	}
@@ -495,6 +513,18 @@ func newMux(ctx context.Context, c *Checker) http.Handler {
 			return
 		}
 		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("/api/topology", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		t, ok := c.Topology()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, t)
 	})
 	mux.HandleFunc("/api/viewers", handleViewers(c))
 	mux.HandleFunc("/api/chat/", handleChat(ctx, c))

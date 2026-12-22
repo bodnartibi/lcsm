@@ -308,6 +308,23 @@
             text-align: center;
         }
 
+        /* --- the tree of CDN nodes (read only, when lcsm.show_topology) --- */
+        .topology { margin-top: 16px; }
+        .topology[hidden] { display: none; }
+        .topology h3 { margin-bottom: 6px; }
+        .topo-stream { margin-bottom: 10px; }
+        .topo-stream-name { font-size: 0.85rem; font-weight: 600; margin-bottom: 4px; }
+        .topo-level { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 2px 0; }
+        .topo-level-label { font-size: 0.7rem; color: #888; width: 2.2em; }
+        .topo-node {
+            font-size: 0.75rem; padding: 2px 7px; border-radius: 10px;
+            background: #444; color: #eee; cursor: default;
+        }
+        .topo-node.ok { background: #1f6f3f; }
+        .topo-node.down { background: #8a2b2b; }
+        .topo-node.draining { font-style: italic; opacity: 0.75; }
+        .topo-node.remote::after { content: " \2197"; }
+
         /* --- grid view: every stream at once, the viewer picks the sound --- */
         button.view-btn {
             width: auto;
@@ -415,6 +432,10 @@
                     <button id="refresh-btn">Refresh Status</button>
                 </div>
                 <div class="last-updated" id="last-updated"></div>
+                <div class="topology" id="topology" hidden>
+                    <h3>CDN tree</h3>
+                    <div id="topology-body"></div>
+                </div>
                 <div class="chat" id="chat" hidden>
                     <h3 id="chat-title">Chat</h3>
                     <div class="chat-messages" id="chat-messages" role="log"></div>
@@ -455,6 +476,61 @@
         const currentStreamName = document.getElementById('current-stream-name');
         const currentStreamDescription = document.getElementById('current-stream-description');
 
+        // The tree of CDN nodes, per stream and level: green while a health
+        // chain through the node reaches the live stream, red when its own
+        // chain fails, grey when it cannot be checked from here.
+        const topologyEl = document.getElementById('topology');
+        const topologyBody = document.getElementById('topology-body');
+        async function fetchTopology(on) {
+            topologyEl.hidden = !on;
+            if (!on) return;
+            let data;
+            try {
+                const response = await fetch(`${API_URL}/topology`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                data = await response.json();
+            } catch (e) {
+                topologyEl.hidden = true;
+                return;
+            }
+            const nodes = data.nodes || [];
+            const ids = [...new Set(nodes.flatMap(n => n.streams || []))];
+            topologyBody.replaceChildren(...ids.map(id => {
+                const block = document.createElement('div');
+                block.className = 'topo-stream';
+                const name = document.createElement('div');
+                name.className = 'topo-stream-name';
+                name.textContent = (streams.find(s => s.id === id) || {}).name || id;
+                block.appendChild(name);
+                const mine = nodes.filter(n => (n.streams || []).includes(id));
+                const levels = [...new Set(mine.map(n => n.level))].sort((a, b) => a - b);
+                for (const level of levels) {
+                    const row = document.createElement('div');
+                    row.className = 'topo-level';
+                    const label = document.createElement('span');
+                    label.className = 'topo-level-label';
+                    label.textContent = `L${level}`;
+                    row.appendChild(label);
+                    for (const n of mine.filter(n => n.level === level)) {
+                        const chip = document.createElement('span');
+                        const health = (n.health || {})[id] || 'unknown';
+                        chip.className = `topo-node ${health}` + (n.state === 'draining' ? ' draining' : '') +
+                            (n.managed === 'remote' ? ' remote' : '');
+                        chip.dataset.node = n.id;
+                        chip.dataset.health = health;
+                        chip.textContent = n.id;
+                        const path = ((n.path || {})[id] || []).join(' \u2192 ');
+                        chip.title = [`${health}`, n.state, `serve ${n.serve}`, n.managed,
+                            n.parents && n.parents.length ? `parents ${n.parents.join(', ')}` : 'from the origin',
+                            path ? `chain ${path}` : ''].filter(Boolean).join(' \u00b7 ');
+                        row.appendChild(chip);
+                    }
+                    block.appendChild(row);
+                }
+                return block;
+            }));
+        }
+
         async function fetchStreams() {
             try {
                 connectionStatus.className = 'status-dot checking';
@@ -466,6 +542,7 @@
 
                 streams = data.streams || [];
                 chatOn = Boolean(data.chat);
+                fetchTopology(Boolean(data.topology));
                 renderStreams();
                 syncGrid();
                 selectDefaultStream();

@@ -91,6 +91,8 @@ A lightweight web-based HLS stream multiplexer that allows users to switch betwe
 | `check_interval_seconds` | int | How often to check stream availability (default: 30) |
 | `chat` | bool | A chat for every stream that has an `id` (default: true) |
 | `show_viewers` | bool | Count viewers and show the count on the page and in `/api/status` (default: true) |
+| `show_topology` | bool | Show the tree of CDN nodes (`topology`) read-only on the page and in `/api/topology` (default: false) |
+| `topology` | array | The CDN nodes, as lcsc writes them: `id`, `level`, `parents`, `streams`, `serve`, `state`, `managed`, and `chain_urls` (per stream, the node's `/<stream>/health/chain` at an internal address; checked, never shown) |
 
 ## API Endpoints
 
@@ -148,6 +150,10 @@ docker exec lcsm-backend ./lcsm-backend chat off stream1    # or on
 ```
 
 A muted person can come back with a new browser profile; stopping that would need logins. Messages, mutes and on/off are only in memory and are gone after a restart. Without HTTPS, messages travel unencrypted.
+
+### GET /api/topology
+
+Only with `show_topology`, otherwise 404. Per node: its place in the tree and, per stream, its `health`: `ok` while a health chain through it reaches the live stream, `down` when its own chain fails, `unknown` when it cannot be checked from here (a node that serves only the next level is seen through its children's chains). For checked nodes `path` lists the chain (`["e1", "s1", "core"]`). No addresses. The page shows it as a "CDN tree" panel, one row per level.
 
 ### POST /api/refresh
 Triggers immediate refresh of stream availability status.
