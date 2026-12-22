@@ -88,6 +88,7 @@ A lightweight web-based HLS stream multiplexer that allows users to switch betwe
 | `streams[].check_urls` | array | Optional. Playlist URLs the backend checks instead of `url`, e.g. each CDN at its internal address. Not shown to browsers |
 | `streams[].id` | string | Unique, `a-z 0-9 -`. Needed for the viewer count and with `play_urls` |
 | `streams[].play_urls` | array | Instead of `url`, when there is no core that redirects viewers: the public playlist URL of each CDN, in the order of `check_urls`. The browser plays `/api/play/<id>` |
+| `streams[].player` | object | Optional. How far behind live the page plays the stream, in segments: `live_sync_segments` (where playback starts and stays, 1-10; hls.js default 3), `max_latency_segments` (falling further behind jumps back; default never), `catch_up_rate` (up to this speed, 1-2, to catch up after a stall; default 1, never faster). Sent to the page with the stream |
 | `check_interval_seconds` | int | How often to check stream availability (default: 30) |
 | `chat` | bool | A chat for every stream that has an `id` (default: true) |
 | `show_viewers` | bool | Count viewers and show the count on the page and in `/api/status` (default: true) |
@@ -113,12 +114,17 @@ Returns current stream status with availability information.
       "description": "Description",
       "available": true,
       "viewers": 12,
-      "last_checked": "2024-01-15T10:30:00Z"
+      "last_checked": "2024-01-15T10:30:00Z",
+      "player": {"live_sync_segments": 2, "max_latency_segments": 5, "catch_up_rate": 1.2}
     }
   ],
   "last_updated": "2024-01-15T10:30:00Z"
 }
 ```
+
+`player` is there only when the stream has delay settings.
+
+When the stream's playlists carry wall clock times (lcss `hls-program-date-time`), the single view shows how far behind live it plays ("4.2 s behind live"). It uses the server's clock (the `Date` header of `/api/status`) when this device's clock is clearly off.
 
 ### POST /api/viewers
 The page sends `{"session": "<32 hex digits>", "stream": "<id>"}` every 15 seconds while its video plays, and `{"session": "...", "leave": true}` when it is paused or closed. The answer has the current counts: `{"viewers": {"stream1": 12}}`.

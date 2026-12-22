@@ -40,6 +40,42 @@ type StreamConfig struct {
 	CheckURLs   []string `json:"check_urls,omitempty"`
 	CheckURL    string   `json:"check_url,omitempty"`
 	Description string   `json:"description"`
+	// Player: how far behind live the page plays this stream.
+	Player *PlayerSettings `json:"player,omitempty"`
+}
+
+// PlayerSettings tune the delay of the player (hls.js); unset fields keep
+// its defaults. Counted in segments of the stream.
+type PlayerSettings struct {
+	// LiveSyncSegments: how far behind the newest segment playback starts
+	// and stays (hls.js default 3).
+	LiveSyncSegments int `json:"live_sync_segments,omitempty"`
+	// MaxLatencySegments: falling further behind than this jumps back to
+	// the live sync point (default: never).
+	MaxLatencySegments int `json:"max_latency_segments,omitempty"`
+	// CatchUpRate: up to this playback speed is used to get back to the
+	// live sync point after a stall (1 = never faster, the default).
+	CatchUpRate float64 `json:"catch_up_rate,omitempty"`
+}
+
+func (p *PlayerSettings) validate() error {
+	if p == nil {
+		return nil
+	}
+	if p.LiveSyncSegments < 0 || p.LiveSyncSegments > 10 {
+		return fmt.Errorf("player.live_sync_segments must be 1-10")
+	}
+	liveSync := p.LiveSyncSegments
+	if liveSync == 0 {
+		liveSync = 3
+	}
+	if p.MaxLatencySegments != 0 && (p.MaxLatencySegments <= liveSync || p.MaxLatencySegments > 60) {
+		return fmt.Errorf("player.max_latency_segments must be more than live_sync_segments (%d) and at most 60", liveSync)
+	}
+	if p.CatchUpRate != 0 && (p.CatchUpRate < 1 || p.CatchUpRate > 2) {
+		return fmt.Errorf("player.catch_up_rate must be between 1 and 2")
+	}
+	return nil
 }
 
 // targets returns the URLs to probe for this stream.
@@ -88,6 +124,8 @@ type Stream struct {
 	SourcesAll  int    `json:"sources_total"`
 	Viewers     *int   `json:"viewers,omitempty"`
 	LastChecked string `json:"last_checked"`
+	// Player: the delay settings of the stream, for the page.
+	Player *PlayerSettings `json:"player,omitempty"`
 }
 
 type StreamStatus struct {
@@ -175,6 +213,9 @@ func parseConfig(data []byte) (Config, error) {
 		if s.URL == "" && len(s.PlayURLs) == 0 {
 			return cfg, fmt.Errorf("stream %d (%s): url or play_urls is required", i, s.Name)
 		}
+		if err := s.Player.validate(); err != nil {
+			return cfg, fmt.Errorf("stream %d (%s): %w", i, s.Name, err)
+		}
 	}
 	if err := validateTopology(cfg.Topology); err != nil {
 		return cfg, err
@@ -243,7 +284,8 @@ func (c *Checker) probe(ctx context.Context, s StreamConfig) (Stream, []string) 
 	wg.Wait()
 
 	var live []string
-	st := Stream{ID: s.ID, Name: s.Name, URL: s.playURL(), Description: s.Description, SourcesAll: len(targets)}
+	st := Stream{ID: s.ID, Name: s.Name, URL: s.playURL(), Description: s.Description, SourcesAll: len(targets), Player: s.Player}
+
 	for i, r := range results {
 		if r == "" {
 			st.SourcesUp++

@@ -116,6 +116,12 @@
             color: #aaa;
         }
 
+        .player-info .delay {
+            margin-top: 4px;
+            font-size: 0.75rem;
+            color: #777;
+        }
+
         .stream-list {
             background: #16213e;
             border-radius: 8px;
@@ -420,6 +426,7 @@
                 <div class="player-info">
                     <h2 id="current-stream-name">No stream selected</h2>
                     <p id="current-stream-description">Select a stream from the list</p>
+                    <p id="delay" class="delay" hidden></p>
                 </div>
             </div>
 
@@ -538,6 +545,7 @@
 
                 const response = await fetch(`${API_URL}/status`);
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                noteServerClock(response);
                 const data = await response.json();
 
                 streams = data.streams || [];
@@ -841,9 +849,45 @@
                     showError(message);
                     // Let selectDefaultStream start a stream again.
                     if (player === mine) player = null;
-                }
+                },
+                hls: playerSettings(stream)
             });
         }
+
+        // The delay settings of a stream (lcsc: latency, player), as hls.js
+        // options. Unset ones keep the hls.js defaults.
+        function playerSettings(stream) {
+            const p = stream.player || {};
+            const out = {};
+            if (p.live_sync_segments) out.liveSyncDurationCount = p.live_sync_segments;
+            if (p.max_latency_segments) out.liveMaxLatencyDurationCount = p.max_latency_segments;
+            if (p.catch_up_rate) out.maxLiveSyncPlaybackRate = p.catch_up_rate;
+            return out;
+        }
+
+        // The server's clock against this one (from the Date header, which
+        // has whole seconds): used only when they clearly differ, so the
+        // delay is not off by a wrong clock on this device.
+        let clockOffsetMs = 0;
+        function noteServerClock(response) {
+            const server = Date.parse(response.headers.get('Date') || '');
+            if (!Number.isFinite(server)) return;
+            const offset = server + 500 - Date.now();
+            clockOffsetMs = Math.abs(offset) > 2000 ? offset : 0;
+        }
+
+        // How far behind live the single view plays. Exact when the stream
+        // has wall clock times (hls-program-date-time): only then is it
+        // shown. video.dataset.delay has it for tests ("" when unknown).
+        const delayEl = document.getElementById('delay');
+        setInterval(() => {
+            const d = !gridOn && player ? player.delay() : null;
+            video.dataset.delay = d ? d.seconds.toFixed(1) : '';
+            video.dataset.delayExact = d && d.exact ? '1' : '';
+            const show = !!(d && d.exact && !video.paused);
+            delayEl.hidden = !show;
+            if (show) delayEl.textContent = `${d.seconds.toFixed(1)} s behind live`;
+        }, 1000);
 
         // Plays an HLS url in a <video>: with hls.js, or natively (Safari).
         // Returns { stop }. On a dead CDN it starts over from the url, which
@@ -910,8 +954,20 @@
                 }
             }
 
+            // { seconds, exact } or null: exact from the segments' wall
+            // clock times, otherwise hls.js's estimate from the live edge.
+            function delay() {
+                if (!hls || videoEl.readyState < 2) return null;
+                const date = hls.playingDate;
+                if (date && date.getTime() > 0) {
+                    return { seconds: Math.max(0, (Date.now() + clockOffsetMs - date.getTime()) / 1000), exact: true };
+                }
+
+                return Number.isFinite(hls.latency) && hls.latency > 0 ? { seconds: hls.latency, exact: false } : null;
+            }
+
             start();
-            return { stop };
+            return { stop, delay };
         }
 
         // --- grid view ---
@@ -1003,7 +1059,8 @@
                 },
                 // Small buffers: four players at once. capLevelToPlayerSize
                 // picks a smaller rendition when a stream has one.
-                hls: { backBufferLength: 10, maxBufferLength: 10, capLevelToPlayerSize: true }
+                hls: { ...playerSettings(stream), backBufferLength: 10, maxBufferLength: 10, capLevelToPlayerSize: true }
+
             });
         }
 

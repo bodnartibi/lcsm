@@ -247,3 +247,45 @@ func TestPlayURLsAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestPlayerSettings(t *testing.T) {
+	cfg, err := parseConfig([]byte(`{"streams": [
+		{"name": "a", "url": "http://x/a.m3u8", "player": {"live_sync_segments": 2, "max_latency_segments": 5, "catch_up_rate": 1.2}},
+		{"name": "b", "url": "http://x/b.m3u8"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := cfg.Streams[0].Player; p == nil || p.LiveSyncSegments != 2 || p.MaxLatencySegments != 5 || p.CatchUpRate != 1.2 {
+		t.Errorf("player settings = %+v", p)
+	}
+
+	// The page gets them with the stream; a stream without them has none.
+	c := NewChecker(cfg)
+	a, _ := c.probe(context.Background(), cfg.Streams[0])
+	b, _ := c.probe(context.Background(), cfg.Streams[1])
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	if !strings.Contains(string(ja), `"player":{"live_sync_segments":2,"max_latency_segments":5,"catch_up_rate":1.2}`) {
+		t.Errorf("stream a: %s", ja)
+	}
+	if strings.Contains(string(jb), "player") {
+		t.Errorf("stream b has player settings: %s", jb)
+	}
+
+	for name, player := range map[string]string{
+		"sync too small":         `{"live_sync_segments": -1}`,
+		"sync too large":         `{"live_sync_segments": 11}`,
+		"max not above sync":     `{"live_sync_segments": 4, "max_latency_segments": 4}`,
+		"max not above default":  `{"max_latency_segments": 3}`,
+		"max too large":          `{"max_latency_segments": 61}`,
+		"catch up rate too low":  `{"catch_up_rate": 0.5}`,
+		"catch up rate too high": `{"catch_up_rate": 2.5}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseConfig([]byte(`{"streams": [{"name": "a", "url": "http://x/a.m3u8", "player": ` + player + `}]}`))
+			if err == nil || !strings.Contains(err.Error(), "player.") {
+				t.Errorf("not rejected: %v", err)
+			}
+		})
+	}
+}
