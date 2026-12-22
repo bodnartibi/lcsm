@@ -307,6 +307,70 @@
             margin-top: 10px;
             text-align: center;
         }
+
+        /* --- grid view: every stream at once, the viewer picks the sound --- */
+        button.view-btn {
+            width: auto;
+            padding: 6px 14px;
+            font-size: 0.85rem;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            padding: 12px;
+            background: #000;
+            cursor: pointer; /* a click beside the pictures turns the sound off */
+        }
+
+        .grid[hidden], .video-container[hidden] { display: none; }
+
+        .tile {
+            position: relative;
+            aspect-ratio: 16 / 9;
+            background: #111;
+            border: 3px solid #222;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .tile:hover { border-color: #444; }
+        .tile.audible { border-color: #00d4ff; }
+
+        .tile video {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            pointer-events: none;
+        }
+
+        .tile-label {
+            position: absolute;
+            top: 6px;
+            left: 6px;
+            padding: 2px 8px;
+            border-radius: 10px;
+            background: #000b;
+            font-size: 0.8rem;
+            pointer-events: none;
+        }
+
+        .tile.audible .tile-label { background: #00d4ff; color: #000; font-weight: 600; }
+
+        .tile-state {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #888;
+            font-size: 0.9rem;
+            pointer-events: none;
+        }
+
+        .tile-state:empty { display: none; }
     </style>
 </head>
 <body>
@@ -314,6 +378,8 @@
         <header>
             <h1>LCSM - Streaming Multiplexer</h1>
             <div class="status-bar">
+                <button class="view-btn" id="view-btn"
+                        title="Plays every stream at once: uses about as much data as all of them together">Grid view</button>
                 <div class="status-indicator">
                     <div class="status-dot" id="connection-status"></div>
                     <span id="connection-text">Connecting...</span>
@@ -333,6 +399,7 @@
                         <p>Stream not available</p>
                     </div>
                 </div>
+                <div class="grid" id="grid" hidden></div>
                 <div class="player-info">
                     <h2 id="current-stream-name">No stream selected</h2>
                     <p id="current-stream-description">Select a stream from the list</p>
@@ -366,8 +433,11 @@
         // Always go through the nginx proxy of this page.
         const API_URL = '/api';
 
-        let hls = null;
-        let currentStream = null;
+        let player = null;        // the player of the single view (startPlayer)
+        let currentStream = null; // single view: the stream; grid: the last one heard
+        let gridOn = false;
+        let audible = null;       // grid: the stream whose sound is on, or null
+        let tiles = [];           // grid: { key, el, video, label, state, player } per stream
         let streams = [];
         // Until the viewer picks a stream, the first stream (Stream 1) plays,
         // or the first one that is online if Stream 1 is not.
@@ -397,6 +467,7 @@
                 streams = data.streams || [];
                 chatOn = Boolean(data.chat);
                 renderStreams();
+                syncGrid();
                 selectDefaultStream();
                 renderCurrentDetails();
 
@@ -423,7 +494,7 @@
             }
 
             streamsContainer.innerHTML = streams.map((stream, index) => `
-                <div class="stream-item ${stream.available ? '' : 'unavailable'} ${currentStream === index ? 'active' : ''}"
+                <div class="stream-item ${stream.available ? '' : 'unavailable'} ${(gridOn ? audible : currentStream) === index ? 'active' : ''}"
                      data-index="${index}" title="${escapeHtml(stream.reason || '')}">
                     <div class="stream-item-header">
                         <span class="stream-name">${escapeHtml(stream.name)}</span>
@@ -454,6 +525,7 @@
 
         // The line under the player, e.g. "12 watching · Main stage".
         function renderCurrentDetails() {
+            if (gridOn) return renderGridInfo();
             const stream = streams[currentStream];
             if (!stream || !stream.available) return;
             const n = viewerCount(stream);
@@ -471,9 +543,11 @@
         const viewerSession = randomID();
         let reported = false;
 
-        // Not paused and not waiting for data (e.g. the stream has ended).
+        // Not paused and not waiting for data (e.g. the stream has ended). In
+        // the grid the viewer counts for the stream they last listened to.
         function isWatching() {
-            return !video.paused && !video.ended && video.readyState >= 3;
+            const v = gridOn ? tiles[currentStream]?.video : video;
+            return Boolean(v) && !v.paused && !v.ended && v.readyState >= 3;
         }
 
         async function reportViewer() {
@@ -506,7 +580,8 @@
         // Switching streams also stops the video for a moment ("emptied", often
         // without "pause"): only a stop that lasts counts as leaving.
         for (const stop of ['pause', 'emptied']) {
-            video.addEventListener(stop, () => setTimeout(() => { if (video.paused) reportLeave(); }, 3000));
+            // In the grid the single player is stopped, but the viewer watches on.
+            video.addEventListener(stop, () => setTimeout(() => { if (video.paused && !gridOn) reportLeave(); }, 3000));
         }
         window.addEventListener('pagehide', reportLeave);
         setInterval(reportViewer, 15000);
@@ -631,16 +706,15 @@
             const item = event.target.closest('.stream-item');
             if (!item) return;
             userChose = true;
-            playStream(Number(item.dataset.index));
+            if (gridOn) setAudible(Number(item.dataset.index));
+            else playStream(Number(item.dataset.index));
         });
 
         // Plays a stream until the viewer chooses one. If none is online, the
         // default stream is shown as selected, and the first stream that goes
         // live starts on a later status update.
         function selectDefaultStream() {
-            // hls.js removes the src attribute when it is destroyed, so this
-            // is "nothing is playing" for both hls.js and native HLS.
-            if (userChose || hls || video.getAttribute('src')) return;
+            if (userChose || gridOn || player) return;
             const stream = streams[DEFAULT_STREAM];
             if (!stream) return;
             const live = stream.available ? DEFAULT_STREAM : streams.findIndex(s => s.available);
@@ -681,66 +755,219 @@
             loading.style.display = 'block';
             errorMessage.style.display = 'none';
 
-            // Destroy previous HLS instance
-            if (hls) {
-                hls.destroy();
-                hls = null;
-            }
-
-            if (Hls.isSupported()) {
-                hls = new Hls({
-                    enableWorker: true,
-                    backBufferLength: 90
-                });
-
-                let mediaRecoveries = 0;
-                let networkErrors = 0;
-                hls.loadSource(stream.url);
-                hls.attachMedia(video);
-
-                hls.on(Hls.Events.FRAG_LOADED, () => { networkErrors = 0; });
-
-                hls.on(Hls.Events.MANIFEST_PARSED, () => {
-                    loading.style.display = 'none';
-                    video.play().catch(e => console.log('Autoplay prevented:', e));
-                });
-
-                hls.on(Hls.Events.ERROR, (event, data) => {
-                    if (!data.fatal) return;
-                    console.error('HLS fatal error:', data);
-                    if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                        if (++networkErrors <= 2) {
-                            // Transient problem: retry the same CDN.
-                            hls.startLoad();
-                        } else {
-                            // The CDN is gone (failed or removed): start over
-                            // from stream.url, which redirects to a healthy CDN.
-                            console.warn('CDN unreachable, reconnecting to another one');
-                            playStream(index, { muted: video.muted });
-                        }
-                    } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 3) {
-                        hls.recoverMediaError();
-                    } else {
-                        showError('Playback failed. The stream may be offline.');
-                        hls.destroy();
-                        hls = null;
-                    }
-                });
-            } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-                // Native HLS support (Safari). Listeners are one-shot so they
-                // do not pile up when switching streams.
-                video.src = stream.url;
-                video.addEventListener('loadedmetadata', () => {
-                    loading.style.display = 'none';
-                    video.play().catch(e => console.log('Autoplay prevented:', e));
-                }, { once: true });
-                video.addEventListener('error', () => {
-                    showError('Playback failed. The stream may be offline.');
-                }, { once: true });
-            } else {
-                showError('HLS is not supported in this browser.');
-            }
+            player?.stop();
+            // let, not const: onFail may run before startPlayer returns.
+            let mine;
+            mine = player = startPlayer(video, stream.url, {
+                onReady: () => { loading.style.display = 'none'; },
+                onFail: (message) => {
+                    showError(message);
+                    // Let selectDefaultStream start a stream again.
+                    if (player === mine) player = null;
+                }
+            });
         }
+
+        // Plays an HLS url in a <video>: with hls.js, or natively (Safari).
+        // Returns { stop }. On a dead CDN it starts over from the url, which
+        // redirects to a healthy CDN. options: onReady(), onFail(message),
+        // hls (extra hls.js settings).
+        function startPlayer(videoEl, url, { onReady, onFail, hls: extra = {} }) {
+            let hls = null;
+            let stopped = false;
+            const play = () => videoEl.play().catch(e => console.log('Autoplay prevented:', e));
+            const fail = (message) => { if (!stopped) { stop(); onFail(message); } };
+
+            function start() {
+                if (Hls.isSupported()) {
+                    hls = new Hls({ enableWorker: true, backBufferLength: 90, ...extra });
+                    let mediaRecoveries = 0;
+                    let networkErrors = 0;
+                    hls.loadSource(url);
+                    hls.attachMedia(videoEl);
+                    hls.on(Hls.Events.FRAG_LOADED, () => { networkErrors = 0; });
+                    hls.on(Hls.Events.MANIFEST_PARSED, () => { onReady(); play(); });
+                    hls.on(Hls.Events.ERROR, (event, data) => {
+                        if (!data.fatal) return;
+                        console.error('HLS fatal error:', data);
+                        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                            if (++networkErrors <= 2) {
+                                // Transient problem: retry the same CDN.
+                                hls.startLoad();
+                            } else {
+                                // The CDN is gone (failed or removed): start over
+                                // from the url, which redirects to a healthy CDN.
+                                console.warn('CDN unreachable, reconnecting to another one');
+                                hls.destroy();
+                                start();
+                            }
+                        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 3) {
+                            hls.recoverMediaError();
+                        } else {
+                            fail('Playback failed. The stream may be offline.');
+                        }
+                    });
+                } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+                    // Native HLS support (Safari). Listeners are one-shot so
+                    // they do not pile up when switching streams.
+                    videoEl.src = url;
+                    videoEl.addEventListener('loadedmetadata', () => {
+                        if (!stopped) { onReady(); play(); }
+                    }, { once: true });
+                    videoEl.addEventListener('error', () => {
+                        fail('Playback failed. The stream may be offline.');
+                    }, { once: true });
+                } else {
+                    fail('HLS is not supported in this browser.');
+                }
+            }
+
+            function stop() {
+                stopped = true;
+                if (hls) {
+                    hls.destroy(); // also removes the src attribute
+                    hls = null;
+                } else if (videoEl.getAttribute('src')) {
+                    videoEl.removeAttribute('src');
+                    videoEl.load();
+                }
+            }
+
+            start();
+            return { stop };
+        }
+
+        // --- grid view ---
+        // Every stream plays at once, muted; one click turns on the sound of a
+        // stream (and its chat), a second click or one beside the pictures
+        // turns all sound off. A double click opens the stream in the single
+        // view. It is opt-in: it uses about as much data as all streams
+        // together, and the page always starts in the single view.
+        const grid = document.getElementById('grid');
+        const videoContainer = document.querySelector('.video-container');
+        const viewBtn = document.getElementById('view-btn');
+
+        function setGridView(on) {
+            if (on === gridOn) return;
+            if (on) {
+                // Keep the sound of what was heard in the single view.
+                audible = player && !video.muted ? currentStream : null;
+                player?.stop();
+                player = null;
+                gridOn = true;
+                syncGrid();
+            } else {
+                const heard = audible;
+                clearGrid();
+                gridOn = false;
+                if (heard !== null) playStream(heard);
+                else if (currentStream !== null && streams[currentStream]?.available) playStream(currentStream, { muted: true });
+                else selectDefaultStream();
+            }
+            videoContainer.hidden = on;
+            grid.hidden = !on;
+            viewBtn.textContent = on ? 'Single view' : 'Grid view';
+            renderStreams();
+            renderCurrentDetails();
+        }
+
+        function clearGrid() {
+            for (const tile of tiles) tile.player?.stop();
+            tiles = [];
+            grid.replaceChildren();
+        }
+
+        // Keeps one tile per stream. The players are not restarted by a status
+        // update, only built again when the list of streams changes.
+        function syncGrid() {
+            if (!gridOn) return;
+            if (tiles.length !== streams.length || tiles.some((t, i) => t.key !== streams[i].url)) {
+                clearGrid();
+                if (audible !== null && audible >= streams.length) audible = null;
+                tiles = streams.map((stream, index) => newTile(stream, index));
+                grid.append(...tiles.map(t => t.el));
+                grid.style.gridTemplateColumns = `repeat(${Math.max(1, Math.ceil(Math.sqrt(streams.length)))}, 1fr)`;
+            }
+            tiles.forEach((tile, index) => {
+                const stream = streams[index];
+                tile.el.classList.toggle('audible', audible === index);
+                tile.label.textContent = `${audible === index ? '🔊' : '🔇'} ${stream.name}`;
+                tile.video.muted = audible !== index;
+                if (stream.available && !tile.player) startTile(tile, stream);
+                if (!stream.available && !tile.player) tile.state.textContent = 'Offline';
+            });
+        }
+
+        function newTile(stream, index) {
+            const el = document.createElement('div');
+            el.className = 'tile';
+            el.dataset.index = index;
+            const videoEl = document.createElement('video');
+            videoEl.muted = true;    // muted videos may start without a click
+            videoEl.playsInline = true;
+            videoEl.addEventListener('playing', () => { if (currentStream === index) reportViewer(); });
+            const label = document.createElement('span');
+            label.className = 'tile-label';
+            const state = document.createElement('div');
+            state.className = 'tile-state';
+            el.append(videoEl, label, state);
+            return { key: stream.url, el, video: videoEl, label, state, player: null };
+        }
+
+        function startTile(tile, stream) {
+            tile.state.textContent = 'Loading...';
+            let mine; // onFail may run before startPlayer returns
+            mine = tile.player = startPlayer(tile.video, stream.url, {
+                onReady: () => { tile.state.textContent = ''; },
+                onFail: (message) => {
+                    tile.state.textContent = message;
+                    // The next status update starts it again if it is online.
+                    if (tile.player === mine) tile.player = null;
+                },
+                // Small buffers: four players at once. capLevelToPlayerSize
+                // picks a smaller rendition when a stream has one.
+                hls: { backBufferLength: 10, maxBufferLength: 10, capLevelToPlayerSize: true }
+            });
+        }
+
+        // index: the stream to hear, or null for silence.
+        function setAudible(index) {
+            audible = index;
+            if (index !== null) {
+                currentStream = index; // the chat follows the sound
+                // A video the browser did not let start (autoplay) starts now.
+                tiles[index]?.video.play().catch(() => {});
+            }
+            syncGrid();
+            renderStreams();
+            renderCurrentDetails();
+            reportViewer();
+        }
+
+        function renderGridInfo() {
+            const stream = streams[audible];
+            currentStreamName.textContent = stream ? `🔊 ${stream.name}` : 'Sound off';
+            currentStreamDescription.textContent =
+                'Click a picture to hear it, click it again or beside the pictures for silence. Double click: big picture.';
+        }
+
+        grid.addEventListener('click', (event) => {
+            const tile = event.target.closest('.tile');
+            if (!tile) return setAudible(null);
+            const index = Number(tile.dataset.index);
+            userChose = true;
+            setAudible(audible === index ? null : index);
+        });
+
+        grid.addEventListener('dblclick', (event) => {
+            const tile = event.target.closest('.tile');
+            if (!tile) return;
+            // The two clicks before it toggled the sound twice: turn it on.
+            audible = Number(tile.dataset.index);
+            setGridView(false);
+        });
+
+        viewBtn.addEventListener('click', () => setGridView(!gridOn));
 
         async function refreshStreams() {
             const btn = document.getElementById('refresh-btn');
