@@ -297,6 +297,7 @@ Simply open `frontend/index.html` in a browser, or serve with any HTTP server.
 | `LCSM_CONFIG_PATH` | `/etc/lcsm/streams.json` | Path to config file |
 | `LCSM_PORT` | `8090` | Backend HTTP port |
 | `LCSM_METRICS_ALLOW` | loopback, private networks | Who may read `/metrics`: IP addresses or CIDR ranges, comma-separated |
+| `LCSM_TRUSTED_PROXIES` (frontend) | - | Behind a proxy such as lcsc's HTTPS gateway: its addresses or CIDR ranges. The frontend then takes the viewer's address from `X-Forwarded-For`, so the chat's limit counts each viewer |
 
 ## Troubleshooting
 
