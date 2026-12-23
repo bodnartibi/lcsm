@@ -299,6 +299,10 @@ Simply open `frontend/index.html` in a browser, or serve with any HTTP server.
 | `LCSM_METRICS_ALLOW` | loopback, private networks | Who may read `/metrics`: IP addresses or CIDR ranges, comma-separated |
 | `LCSM_TRUSTED_PROXIES` (frontend) | - | Behind a proxy such as lcsc's HTTPS gateway: its addresses or CIDR ranges. The frontend then takes the viewer's address from `X-Forwarded-For`, so the chat's limit counts each viewer |
 
+## Page tests
+
+`frontend/tests/run_unit_tests.sh` runs the page's JavaScript in headless Chrome (no Node needed): `tests/unit.js` loads `index.html` in a frame and calls its functions, with a stand-in for hls.js. It checks the text helpers, the delay settings and the measured delay, the server clock correction, chat lines (what people write stays text), and the player's failover: two retries on the same CDN, then starting over from the core's URL, media error recovery, giving up once.
+
 ## Fuzz tests
 
 `FuzzParseConfig` (streams.json) and `FuzzParseChain` (the X-LCS-Chain header of the nodes) run their seeds with every `go test`; to search: `go test -run=NONE -fuzz=FuzzParseConfig -fuzztime=1m` in `backend/`. Findings are kept in `testdata/fuzz/`.

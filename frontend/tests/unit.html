@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<!-- Unit tests of the page's JavaScript: index.html runs in the frame (its
+     API is not there, so it shows an error), and unit.js calls its
+     functions. run_unit_tests.sh opens this in headless Chrome. -->
+<html>
+<head><meta charset="utf-8"><title>lcsm page unit tests</title></head>
+<body>
+<pre id="out">running</pre>
+<iframe id="page" src="/index.html" width="800" height="600"></iframe>
+<script src="unit.js"></script>
+</body>
+</html>
