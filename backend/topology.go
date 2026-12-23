@@ -89,7 +89,7 @@ func parseChain(h string) []string {
 	for _, part := range strings.Split(h, ",") {
 		part = strings.TrimSpace(part)
 		if i := strings.Index(part, " ("); i >= 0 {
-			part = part[:i]
+			part = strings.TrimSpace(part[:i])
 		}
 		if part != "" {
 			path = append(path, part)

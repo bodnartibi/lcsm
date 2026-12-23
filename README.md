@@ -299,6 +299,10 @@ Simply open `frontend/index.html` in a browser, or serve with any HTTP server.
 | `LCSM_METRICS_ALLOW` | loopback, private networks | Who may read `/metrics`: IP addresses or CIDR ranges, comma-separated |
 | `LCSM_TRUSTED_PROXIES` (frontend) | - | Behind a proxy such as lcsc's HTTPS gateway: its addresses or CIDR ranges. The frontend then takes the viewer's address from `X-Forwarded-For`, so the chat's limit counts each viewer |
 
+## Fuzz tests
+
+`FuzzParseConfig` (streams.json) and `FuzzParseChain` (the X-LCS-Chain header of the nodes) run their seeds with every `go test`; to search: `go test -run=NONE -fuzz=FuzzParseConfig -fuzztime=1m` in `backend/`. Findings are kept in `testdata/fuzz/`.
+
 ## Troubleshooting
 
 ### Stream shows as unavailable
