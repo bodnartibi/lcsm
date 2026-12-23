@@ -9,7 +9,7 @@ COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o lcsm-backend .
 
-FROM alpine:3.20
+FROM alpine:3.25
 
 RUN apk --no-cache add ca-certificates
 
