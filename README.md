@@ -307,6 +307,10 @@ Simply open `frontend/index.html` in a browser, or serve with any HTTP server.
 
 `FuzzParseConfig` (streams.json) and `FuzzParseChain` (the X-LCS-Chain header of the nodes) run their seeds with every `go test`; to search: `go test -run=NONE -fuzz=FuzzParseConfig -fuzztime=1m` in `backend/`. Findings are kept in `testdata/fuzz/`.
 
+## CI
+
+`.github/workflows/ci.yml`: gofmt, `go vet`, `go test -race`, every fuzz target (`tools/fuzz.sh`, 20 s each; 5 min each in the nightly run), the page tests in Chrome, both images, shellcheck and gitleaks. Dependabot keeps the Go modules, the base images and the actions up to date.
+
 ## Troubleshooting
 
 ### Stream shows as unavailable
