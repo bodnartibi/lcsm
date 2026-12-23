@@ -80,7 +80,7 @@ func TestParseChain(t *testing.T) {
 func TestTopologyIsHiddenByDefault(t *testing.T) {
 	n := []TopologyNode{{ID: "s1", Level: 1, Streams: []string{"one"}}}
 	c := topologyChecker(t, false, n)
-	srv := httptest.NewServer(newMux(context.Background(), c))
+	srv := httptest.NewServer(newMux(context.Background(), c, nil))
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/api/topology")
 	if err != nil {
@@ -98,7 +98,7 @@ func TestTopologyDoesNotLeakAddresses(t *testing.T) {
 		{ID: "e1", Level: 1, Streams: []string{"one"}, ChainURLs: map[string]string{"one": node.URL + "/one/health/chain"}},
 	})
 	c.UpdateTopology(context.Background())
-	srv := httptest.NewServer(newMux(context.Background(), c))
+	srv := httptest.NewServer(newMux(context.Background(), c, nil))
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/api/topology")
 	if err != nil {

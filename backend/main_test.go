@@ -83,7 +83,7 @@ func TestStatusDoesNotLeakCheckURL(t *testing.T) {
 	c.Update(context.Background())
 
 	rec := httptest.NewRecorder()
-	newMux(context.Background(), c).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	newMux(context.Background(), c, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(body, `"available":true`) || strings.Contains(body, srv.URL) {
 		t.Errorf("unexpected status body: %s", body)
@@ -92,7 +92,7 @@ func TestStatusDoesNotLeakCheckURL(t *testing.T) {
 
 func TestRefreshIsRateLimited(t *testing.T) {
 	c := NewChecker(Config{})
-	mux := newMux(context.Background(), c)
+	mux := newMux(context.Background(), c, nil)
 	codes := []int{}
 	for i := 0; i < 3; i++ {
 		rec := httptest.NewRecorder()
@@ -191,7 +191,7 @@ func TestPlayRedirectsToLiveCDNs(t *testing.T) {
 		PlayURLs:  []string{url1, url2},
 		CheckURLs: []string{cdn1.URL + "/playlist.m3u8", cdn2.URL + "/playlist.m3u8"},
 	}}})
-	h := newMux(context.Background(), c)
+	h := newMux(context.Background(), c, nil)
 	get := func(path string) (int, string) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))

@@ -75,7 +75,7 @@ func viewersMux(t *testing.T, extra string) (*Checker, http.Handler) {
 	}
 	c := NewChecker(cfg)
 	c.Update(context.Background())
-	return c, newMux(context.Background(), c)
+	return c, newMux(context.Background(), c, nil)
 }
 
 func request(h http.Handler, method, path, body string) *httptest.ResponseRecorder {

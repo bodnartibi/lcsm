@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -532,8 +533,9 @@ func corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func newMux(ctx context.Context, c *Checker) http.Handler {
+func newMux(ctx context.Context, c *Checker, metrics []netip.Prefix) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", handleMetrics(c, metrics))
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -610,6 +612,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	metrics, err := metricsPrefixes()
+	if err != nil {
+		log.Fatalf("LCSM_METRICS_ALLOW: %v", err)
+	}
 	checker := NewChecker(cfg)
 	go checker.Run(ctx)
 	go serveAdmin(ctx, checker, adminSocket)
@@ -617,7 +623,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           newMux(ctx, checker),
+		Handler:           newMux(ctx, checker, metrics),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

@@ -164,6 +164,10 @@ Only with `show_topology`, otherwise 404. Per node: its place in the tree and, p
 ### POST /api/refresh
 Triggers immediate refresh of stream availability status.
 
+### GET /metrics
+
+For Prometheus, on the backend's port only (the page's nginx passes only `/api/` on), and only from `LCSM_METRICS_ALLOW`: per stream (`stream` = its id, or its name) `lcsm_stream_available`, `lcsm_stream_sources`, `lcsm_stream_sources_up`, and with `show_viewers` `lcsm_viewers` (people watching on the page).
+
 ### GET /health
 Health check endpoint.
 
@@ -292,6 +296,7 @@ Simply open `frontend/index.html` in a browser, or serve with any HTTP server.
 |----------|---------|-------------|
 | `LCSM_CONFIG_PATH` | `/etc/lcsm/streams.json` | Path to config file |
 | `LCSM_PORT` | `8090` | Backend HTTP port |
+| `LCSM_METRICS_ALLOW` | loopback, private networks | Who may read `/metrics`: IP addresses or CIDR ranges, comma-separated |
 
 ## Troubleshooting
 
