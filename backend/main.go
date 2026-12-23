@@ -242,6 +242,8 @@ func (c *Checker) fetchPlaylist(ctx context.Context, u string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
+	// Not a viewer: CDN nodes leave it out of their viewer count.
+	req.Header.Set("X-LCS-Probe", "lcsm")
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err

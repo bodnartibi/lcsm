@@ -74,3 +74,22 @@ func TestMetricsAllowList(t *testing.T) {
 		}
 	}
 }
+
+func TestChecksAreMarkedAsProbes(t *testing.T) {
+	got := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case got <- r.Header.Get("X-LCS-Probe"):
+		default:
+		}
+		w.Write([]byte("#EXTM3U\n"))
+	}))
+	defer srv.Close()
+	c := NewChecker(Config{})
+	if _, err := c.fetchPlaylist(context.Background(), srv.URL+"/a.m3u8"); err != nil {
+		t.Fatal(err)
+	}
+	if h := <-got; h != "lcsm" {
+		t.Errorf("X-LCS-Probe = %q: CDN nodes would count the check as a viewer", h)
+	}
+}
